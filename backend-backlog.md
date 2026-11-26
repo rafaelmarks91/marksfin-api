@@ -92,3 +92,40 @@ contra o servidor de verdade, não só lidos na documentação):
 - `lancamento_duplicar` — duplicar lançamento (P1).
 - Importação CSV/OFX (P1) — ainda sem PBD definido; entra quando o parsing for desenhado.
 - Papel `EDITOR` (P2) — precisa de PBDs de escrita para convidado, hoje só `VIEWER` existe.
+
+## P2 — Investimentos (schema escrito em `0005_investimentos.sql`)
+
+Especificação em [MODULO-INVESTIMENTOS.md](../marksfin-app/MODULO-INVESTIMENTOS.md) e decisão de
+integração com a B3 no [ADR-007](./architecture-decisions.md#adr-007-b3-por-importação-de-extratos-não-pela-api-oficial).
+Só as tabelas existem; nenhuma procedure abaixo foi escrita.
+
+Fase 1:
+
+- `ativos_buscar` / `ativo_privado_salvar` / `ativo_preco_manual` — `/spaces/:spaceId/assets`.
+- `operacoes_listar` / `operacao_criar` / `operacao_atualizar` / `operacao_excluir` —
+  `/spaces/:spaceId/portfolio/operations`. Recusa venda maior que a posição.
+- `carteira_resumo` / `carteira_posicoes` / `carteira_posicao_detalhe` — preço médio, valor de
+  mercado e `priceStale`, calculados na procedure.
+- `cotacoes_gravar` (rotina, sem rota HTTP) — grava lote de fechamentos; só para ativos globais.
+
+Fase 2:
+
+- `custodia_vinculos_listar` / `custodia_vinculos_salvar` — nome da corretora no extrato → conta.
+- `investimentos_importar` — recebe as linhas já normalizadas pelo backend (a planilha é lida em
+  memória no Node, como o Argon2), uma transação por arquivo; devolve `INSTITUICAO_NAO_MAPEADA`
+  quando falta vínculo.
+- `importacoes_listar` / `importacao_obter`.
+
+Fases 3 e 4:
+
+- `proventos_listar` / `provento_criar` / `provento_atualizar` / `provento_excluir` — cria e exclui
+  a receita vinculada na mesma transação quando o usuário escolhe lançar no fluxo de caixa.
+- `eventos_listar` / `evento_criar` / `evento_excluir`.
+- `indices_gravar` (rotina) — CDI, Selic e IPCA do SGS.
+- `carteira_fotografar` (rotina) — grava `portfolio_daily` de cada espaço com carteira.
+- `carteira_rentabilidade` — cota acumulada contra o benchmark pedido.
+- `dashboard_obter` passa a devolver `investmentsMarketValue` e `netWorth`.
+
+**Validação pendente:** `0005_investimentos.sql` ainda não foi aplicada num MariaDB real (o
+ambiente onde foi escrita não tinha banco). Aplicar com `npm run db:migrate` e conferir as
+`CHECK` e as FKs antes de escrever a primeira procedure.

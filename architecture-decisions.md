@@ -92,3 +92,29 @@ qualquer pessoa com o link do app crie uma conta sozinha.
 O primeiro admin não passa pelo fluxo de convite (não existe admin nenhum pra convidar o
 primeiro) — nasce por `npm run db:seed-admin`, que lê `ADMIN_NAME`/`ADMIN_EMAIL`/
 `ADMIN_PASSWORD` do ambiente e nunca fica versionado.
+
+## ADR-007: B3 por importação de extratos, não pela API oficial
+
+A B3 oferece APIs da Área do Investidor (Posição, Movimentação, Negociação etc.) em que o
+investidor autoriza o repasse dos próprios dados a um terceiro. O acesso é contratado por
+instituições e fintechs, com avaliação, tarifação e homologação no B3 for Developers — não é
+um caminho para um app pessoal e auto-hospedado como o MarksFin.
+
+O módulo de investimentos usa então duas fontes:
+
+1. **Extratos que o próprio investidor baixa** na Área do Investidor (Negociação, Movimentação,
+   Posição) e envia ao MarksFin. A API lê a planilha em memória, normaliza as linhas e chama
+   `investimentos_importar`; o arquivo bruto nunca é persistido. Cada linha recebe um
+   `source_row_hash`, o que torna a reimportação de períodos sobrepostos segura.
+2. **Dados públicos para preços e índices** — `COTAHIST` da B3, Tesouro Transparente, informe
+   diário da CVM e SGS do Banco Central — buscados por um processo PM2 separado
+   (`marksfin-jobs`), nunca pela API durante uma requisição.
+
+As regras (preço médio, eventos, proventos, rentabilidade) ficam nas procedures, como no ADR-001.
+O backend só faz o que o MariaDB não faz bem: ler planilhas e arquivos de texto, baixar arquivos
+e agendar.
+
+**Por quê:** os extratos são oficiais, gratuitos e cobrem o mesmo conteúdo da API. Se um dia o
+MarksFin tiver CNPJ e contrato com a B3, a API oficial entra como mais uma origem de linhas
+para o mesmo `investimentos_importar`, sem mudar o schema. Especificação completa em
+[MODULO-INVESTIMENTOS.md](../marksfin-app/MODULO-INVESTIMENTOS.md).
