@@ -5,6 +5,7 @@ import {
   assetParamsSchema,
   assetSearchQuerySchema,
   createAssetBodySchema,
+  createBrokerBodySchema,
   createOperationBodySchema,
   manualPriceBodySchema,
   operationParamsSchema,
@@ -30,6 +31,25 @@ export default async function investmentsRoutes(fastify: FastifyInstance) {
     spaceId: string,
     params: Record<string, unknown> = {},
   ) => callSpacePbd<T>(fastify, request, pbdId, spaceId, params);
+
+  // ---- Corretoras (contas INVESTMENT) ------------------------------------------------------
+
+  fastify.get('/spaces/:spaceId/portfolio/brokers', async (request) => {
+    const { spaceId } = spaceParamsSchema.parse(request.params);
+    const { data } = await callPbd<{ items: unknown[] }>(request, 'corretoras_listar', spaceId);
+    return data.items;
+  });
+
+  fastify.post('/spaces/:spaceId/portfolio/brokers', async (request, reply) => {
+    const { spaceId } = spaceParamsSchema.parse(request.params);
+    const body = createBrokerBodySchema.parse(request.body);
+    const { data } = await callPbd<{ broker: unknown }>(request, 'corretora_criar', spaceId, {
+      name: body.name,
+      profile: body.profile,
+    });
+    reply.status(201);
+    return data.broker;
+  });
 
   // ---- Catálogo de ativos -------------------------------------------------------------------
 

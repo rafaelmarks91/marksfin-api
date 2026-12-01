@@ -17,6 +17,27 @@ export class AppError extends Error {
   }
 }
 
+/** Códigos com status fixo, que não seguem a convenção de nome abaixo. */
+const PROCEDURE_ERROR_STATUS: Record<string, number> = {
+  CREDENCIAIS_INVALIDAS: 401,
+  SESSAO_INVALIDA: 401,
+  ACESSO_NEGADO: 403,
+  SPACE_ACCESS_DENIED: 403,
+  EMAIL_JA_CADASTRADO: 409,
+  CATEGORIA_DUPLICADA: 409,
+  CATEGORIA_EM_USO: 409,
+  LINHA_EM_USO: 409,
+  LINHA_DUPLICADA: 409,
+  REGRA_DUPLICADA: 409,
+  OPERACAO_INVALIDA: 409,
+  USUARIO_NAO_ENCONTRADO: 404,
+  LINHA_NAO_ENCONTRADA: 404,
+  CATEGORIA_NAO_ENCONTRADA: 404,
+  DADOS_OBRIGATORIOS: 400,
+  RECORRENCIA_SEM_LIMITE: 400,
+  RECORRENCIA_LONGA_DEMAIS: 400,
+};
+
 /** Códigos de PBD que significam falha interna — a mensagem original (texto de erro do SQL) nunca vai para o cliente. */
 const INTERNAL_PROCEDURE_CODES = new Set([
   'ERRO_INTERNO',
@@ -33,6 +54,8 @@ const NOT_IMPLEMENTED_PROCEDURE_CODES = new Set(['PBD_NAO_ENCONTRADO', 'PBD_INAT
  * negócio não satisfeita (422).
  */
 export function procedureErrorStatus(code: string): number {
+  const fixed = PROCEDURE_ERROR_STATUS[code];
+  if (fixed !== undefined) return fixed;
   if (INTERNAL_PROCEDURE_CODES.has(code)) return 500;
   if (NOT_IMPLEMENTED_PROCEDURE_CODES.has(code)) return 501;
   if (code === 'SESSAO_INVALIDA' || code === 'CREDENCIAIS_INVALIDAS') return 401;

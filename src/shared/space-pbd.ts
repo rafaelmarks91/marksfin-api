@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { requireAuthUser } from '../plugins/auth.js';
+import { AppError } from './errors.js';
 import { camelizeProcedureData } from './case.js';
 
 /**
@@ -14,7 +14,8 @@ export async function callSpacePbd<T>(
   spaceId: string,
   params: Record<string, unknown> = {},
 ): Promise<{ data: T; meta: Record<string, unknown> }> {
-  const user = requireAuthUser(request);
+  const user = request.user;
+  if (!user) throw new AppError('Sessao ausente.', 401, 'SESSAO_INVALIDA');
   const payload = Object.fromEntries(
     Object.entries(params).filter(([, value]) => value !== undefined),
   );

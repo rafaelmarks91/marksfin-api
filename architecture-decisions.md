@@ -93,7 +93,80 @@ O primeiro admin não passa pelo fluxo de convite (não existe admin nenhum pra 
 primeiro) — nasce por `npm run db:seed-admin`, que lê `ADMIN_NAME`/`ADMIN_EMAIL`/
 `ADMIN_PASSWORD` do ambiente e nunca fica versionado.
 
-## ADR-007: B3 por importação de extratos, não pela API oficial
+## ADR-007: Lançamentos viram uma planilha (categoria × mês), sem conta obrigatória
+
+A tela de Lançamentos deixou de ser uma lista/filtro de transações individuais e virou uma
+grade editável estilo Excel: linhas são categorias (com uma descrição livre), colunas são
+meses, e cada célula é o valor lançado naquela categoria naquele mês — editável clicando,
+salvo ao sair da célula ou navegar com as setas do teclado. Decisão do usuário: *"Deixe o
+registro das entradas/saídas sempre nessa tabela de excel"* — a lista antiga foi removida do
+front, não só escondida.
+
+Isso força `transactions.account_id` a ser opcional (`NULL`): um lançamento criado pela
+planilha não pertence a nenhuma conta bancária específica, só à separação `profile` (PF/PJ) —
+que por isso também migrou de `accounts` para uma coluna direta em `transactions` (replicada a
+partir da conta, para lançamentos "de verdade" continuarem filtráveis por profile sem JOIN).
+Uma célula é identificada por `(space_id, category_id, profile, transaction_date)` com
+`account_id IS NULL`; defini-la de novo substitui o valor (nunca soma), e um valor vazio/zero
+apaga a linha. A descrição da planilha não fica no lançamento — fica em `budget_rows`
+(categoria+profile+descrição), pra não precisar reescrever todos os meses quando o texto muda.
+
+Ver `0006_pbd_planilha.sql` e [backend-backlog.md](./backend-backlog.md#planilha-de-lançamentos-substituiu-a-lista-filtro-de-lançamentos-na-tela).
+
+## ADR-008: O app é o fluxo mensal PJ→PF, não um gerenciador financeiro genérico
+
+Decisão de escopo do usuário (2026-11-10): o MarksFin controla despesas mês a mês de exatamente
+duas contas, diferente dos apps de gestão financeira de mercado. A PJ recebe (prestação de
+serviços), paga as despesas da empresa (imposto, contador, prestadores) e transfere para a PF; a
+PF paga as despesas pessoais (IPTU, cartões, água, luz) com o que recebeu.
+
+Consequências no modelo:
+
+- **Transferência é um tipo de categoria** (`categories.type = 'TRANSFER'`), não uma regra. É
+  lançada só na planilha PJ e gravada como **um único** `TRANSFER_OUT` com `profile = 'PJ'`; a PF
+  lê o mesmo registro como entrada. Isso substitui a regra `MIRROR` (pró-labore → Salário na PF),
+  que gravava dois lançamentos e podia dessincronizar. As procedures recusam `TRANSFER` na PF
+  (`TRANSFERENCIA_SO_PJ`) e em regras.
+- **Saldo acumula mês a mês** por conta: o saldo final de um mês é o inicial do seguinte, desde
+  o primeiro lançamento. `sp_pbd_resumo_mensal_obter` calcula tudo (window function sobre o
+  grid de meses), e tanto o rodapé da planilha quanto o dashboard usam esse resumo.
+- **Imposto automático** continua em `category_links`, só no modo `PERCENTAGE`, e reaplica
+  `default_percentage` sozinho — a alíquota é informada uma vez, não a cada lançamento.
+- **A tela "Contas" saiu** (contas avulsas com ajuste manual de saldo, usadas só nos gráficos).
+  As rotas, PBDs e a tela foram removidas; a tabela `accounts` continua no schema só porque
+  `transactions.account_id` aponta para ela (sempre `NULL` nos lançamentos da planilha).
+
+Como as migrações 0005–0010 nunca foram para produção, as procedures removidas e as
+redefinições foram editadas direto nesses arquivos em vez de empilhar uma migração nova.
+
+## ADR-009: Lembretes de pagamento gerados no banco, push via OneSignal
+
+Despesas da planilha ganharam dia de vencimento (na linha) e status pago/em aberto (por mês).
+Os lembretes ficam numa caixa de entrada (`notifications`) e saem por push.
+
+- **Geração no banco, agendamento no Node.** `sp_pbd_notificacoes_gerar` decide o que lembrar
+  (3 dias antes, no dia, e diariamente enquanto atrasada, até 30 dias) e é idempotente pelo
+  índice único — pode rodar mais de uma vez no dia sem duplicar. O agendador
+  (`src/jobs/paymentReminders.ts`) roda dentro do processo da API: o PM2 tem uma instância só, e
+  a checagem a cada 15 min cobre reinícios depois de `REMINDER_HOUR`. A data de "hoje" vem do
+  Node no fuso America/Sao_Paulo, porque o servidor do banco não é a fonte de verdade do fuso.
+  `npm run reminders:run [--date=AAAA-MM-DD]` roda a rotina na mão.
+- **OneSignal em vez de Web Push puro.** Decisão do usuário: gratuito para o volume de um
+  usuário, e o mesmo envio serve o PWA hoje e o app Android nativo depois. O backend nunca
+  guarda token de dispositivo: o app faz `OneSignal.login(userId)` e o envio mira o alias
+  `external_id`. Sem `ONESIGNAL_APP_ID`/`ONESIGNAL_REST_API_KEY` o push é pulado com log, e os
+  lembretes continuam na caixa de entrada. Um push por usuário por rodada (vários vencimentos
+  viram uma mensagem). `pushed_at` só é marcado quando o OneSignal aceita.
+- **Service worker em escopo próprio.** O do OneSignal fica em `/push/onesignal/` para não
+  disputar a raiz com o service worker do PWA (vite-plugin-pwa).
+- **Histórico nasce pago.** Despesa lançada num mês anterior ao atual entra com `paid_at`
+  preenchido, para que preencher meses antigos não gere uma enxurrada de "atrasada".
+
+Para ativar: criar um app Web Push no OneSignal com a URL do site (e "local testing" para
+localhost), preencher `ONESIGNAL_APP_ID` e `ONESIGNAL_REST_API_KEY` na API e
+`VITE_ONESIGNAL_APP_ID` no app.
+
+## ADR-010: B3 por importação de extratos, não pela API oficial
 
 A B3 oferece APIs da Área do Investidor (Posição, Movimentação, Negociação etc.) em que o
 investidor autoriza o repasse dos próprios dados a um terceiro. O acesso é contratado por

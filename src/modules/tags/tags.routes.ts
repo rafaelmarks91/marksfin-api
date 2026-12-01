@@ -1,16 +1,18 @@
 import type { FastifyInstance } from 'fastify';
 import { callSpacePbd } from '../../shared/space-pbd.js';
 import {
+  budgetRowParamsSchema,
   createTagBodySchema,
   listTagsQuerySchema,
+  setRowTagsBodySchema,
   tagParamsSchema,
   tagsParamsSchema,
   updateTagBodySchema,
 } from './tags.schemas.js';
 
 /**
- * Tags de lançamentos (agrupamentos livres como "Cartão de crédito"). Leitura para membro,
- * escrita só para OWNER — a procedure decide. DELETE arquiva (os vínculos com lançamentos ficam).
+ * Tags das linhas da planilha (agrupamentos livres como "Cartão de crédito"). Leitura para
+ * membro, escrita só para OWNER — a procedure decide. DELETE arquiva (os vínculos ficam).
  */
 export default async function tagsRoutes(fastify: FastifyInstance) {
   fastify.addHook('preHandler', fastify.authenticate);
@@ -70,5 +72,28 @@ export default async function tagsRoutes(fastify: FastifyInstance) {
     const { spaceId, tagId } = tagParamsSchema.parse(request.params);
     await callSpacePbd(fastify, request, 'tag_arquivar', spaceId, { tag_id: tagId });
     reply.status(204).send();
+  });
+
+  // ---- Tags das linhas da planilha ----------------------------------------------------------
+
+  fastify.get('/spaces/:spaceId/budget-rows/tags', async (request) => {
+    const { spaceId } = tagsParamsSchema.parse(request.params);
+    const { data } = await callSpacePbd<{ items: unknown[] }>(
+      fastify,
+      request,
+      'planilha_tags_listar',
+      spaceId,
+    );
+    return data.items;
+  });
+
+  fastify.put('/spaces/:spaceId/budget-rows/:rowId/tags', async (request) => {
+    const { spaceId, rowId } = budgetRowParamsSchema.parse(request.params);
+    const body = setRowTagsBodySchema.parse(request.body);
+    const { data } = await callSpacePbd(fastify, request, 'planilha_linha_tags_definir', spaceId, {
+      row_id: rowId,
+      tag_ids: body.tagIds,
+    });
+    return data;
   });
 }

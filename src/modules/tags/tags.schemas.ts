@@ -33,3 +33,9 @@ export const updateTagBodySchema = z
   .refine((body) => Object.keys(body).length > 0, {
     message: 'Informe ao menos um campo para alterar.',
   });
+
+export const budgetRowParamsSchema = tagsParamsSchema.extend({ rowId: z.string().uuid() });
+
+export const setRowTagsBodySchema = z.object({
+  tagIds: z.array(z.string().uuid()).max(10, 'Use no máximo 10 tags por linha.'),
+});

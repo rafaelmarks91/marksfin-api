@@ -1,52 +1,92 @@
 import fp from 'fastify-plugin';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import cookie from '@fastify/cookie';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { env } from '../shared/env.js';
 import { AppError } from '../shared/errors.js';
-import { SESSION_COOKIE_NAME, hashSessionToken, readCookie } from '../shared/session.js';
+import { hashToken } from '../shared/security.js';
 
-export interface AuthUser {
+export const SESSION_COOKIE_NAME = 'marksfin_session';
+
+export interface AuthenticatedUser {
   id: string;
   name: string;
   email: string;
+  status: string;
+  isAdmin: boolean;
 }
 
 declare module 'fastify' {
-  interface FastifyInstance {
-    /** preHandler: valida a sessão no banco (`sessao_validar`) e preenche `request.authUser`. */
-    authenticate: (request: FastifyRequest) => Promise<void>;
-  }
   interface FastifyRequest {
-    authUser?: AuthUser;
+    user: AuthenticatedUser | null;
+  }
+  interface FastifyInstance {
+    authenticate: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
+    authenticateAdmin: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
+    setSessionCookie: (reply: FastifyReply, token: string) => void;
+    clearSessionCookie: (reply: FastifyReply) => void;
   }
 }
 
-function invalidSession(): AppError {
-  return new AppError('Sessão ausente ou expirada. Entre novamente.', 401, 'SESSAO_INVALIDA');
+interface SessaoValidarData {
+  user: {
+    id: string;
+    name: string;
+    email: string;
+    status: string;
+    is_admin: boolean | number;
+  };
 }
 
-/** Usuário autenticado de uma rota protegida por `fastify.authenticate`. */
-export function requireAuthUser(request: FastifyRequest): AuthUser {
-  if (!request.authUser) throw invalidSession();
-  return request.authUser;
-}
+export default fp(async function authPlugin(fastify: FastifyInstance) {
+  await fastify.register(cookie);
 
-export default fp(
-  async function authPlugin(fastify: FastifyInstance) {
-    fastify.decorateRequest('authUser', undefined);
+  fastify.decorateRequest('user', null);
 
-    fastify.decorate('authenticate', async (request: FastifyRequest) => {
-      const token = readCookie(request.headers.cookie, SESSION_COOKIE_NAME);
-      if (!token) throw invalidSession();
-
-      // ADR-003: a sessão é validada no banco a cada requisição, nunca só pelo cookie.
-      const envelope = await fastify.db.executePbd<{ user?: AuthUser }>(
-        { pbd_id: 'sessao_validar', token_hash: hashSessionToken(token) },
-        { requestId: request.id, logger: request.log },
-      );
-
-      const user = envelope.data.user;
-      if (!user?.id) throw invalidSession();
-      request.authUser = { id: user.id, name: user.name, email: user.email };
+  fastify.decorate('setSessionCookie', (reply: FastifyReply, token: string) => {
+    reply.setCookie(SESSION_COOKIE_NAME, token, {
+      httpOnly: true,
+      secure: env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/',
+      maxAge: env.SESSION_TTL_DAYS * 24 * 60 * 60,
     });
-  },
-  { name: 'auth', dependencies: ['database'] },
-);
+  });
+
+  fastify.decorate('clearSessionCookie', (reply: FastifyReply) => {
+    reply.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
+  });
+
+  async function validateSession(request: FastifyRequest): Promise<void> {
+    const token = request.cookies[SESSION_COOKIE_NAME];
+
+    if (!token) {
+      throw new AppError('Sessao ausente.', 401, 'SESSAO_INVALIDA');
+    }
+
+    const envelope = await fastify.db.executePbd<SessaoValidarData>(
+      { pbd_id: 'sessao_validar', token_hash: hashToken(token) },
+      { requestId: request.id, logger: request.log },
+    );
+
+    const user = envelope.data.user;
+    request.user = {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      status: user.status,
+      isAdmin: user.is_admin === true || user.is_admin === 1,
+    };
+  }
+
+  fastify.decorate('authenticate', async (request: FastifyRequest, _reply: FastifyReply) => {
+    await validateSession(request);
+  });
+
+  fastify.decorate('authenticateAdmin', async (request: FastifyRequest, _reply: FastifyReply) => {
+    await validateSession(request);
+
+    if (!request.user!.isAdmin) {
+      throw new AppError('Apenas administradores podem acessar isso.', 403, 'ACESSO_NEGADO');
+    }
+  });
+});

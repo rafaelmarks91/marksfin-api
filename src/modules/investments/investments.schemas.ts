@@ -48,6 +48,11 @@ export const assetParamsSchema = spaceParamsSchema.extend({ assetId: z.string().
 
 export const operationParamsSchema = spaceParamsSchema.extend({ operationId: z.string().uuid() });
 
+export const createBrokerBodySchema = z.object({
+  name: z.string().trim().min(1, 'Informe o nome da corretora.').max(100),
+  profile: z.enum(['PF', 'PJ']).default('PF'),
+});
+
 export const assetSearchQuerySchema = z.object({
   search: z
     .string()

@@ -13,11 +13,13 @@ const NESTED_JSON_KEYS = new Set([
   'allocation',
   'asset',
   'assets',
+  'broker',
   'items',
   'next_cursor',
   'operation',
   'positions',
   'tag',
+  'tag_ids',
   'tags',
 ]);
 

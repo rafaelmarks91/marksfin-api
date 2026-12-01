@@ -140,7 +140,7 @@ BEGIN
         'success', TRUE, 'code', 'SUCCESS', 'message', 'Usuario localizado.',
         'data', JSON_OBJECT(
           'user', JSON_OBJECT('id', v_user_id, 'name', v_name, 'email', v_email, 'password_hash', v_password_hash, 'status', v_status),
-          'spaces', v_spaces
+          'spaces', JSON_EXTRACT(v_spaces, '$')
         ),
         'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
       );
@@ -175,9 +175,9 @@ BEGIN
   SET v_token_hash = JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.token_hash'));
   -- Aceita ISO 8601 (formato que Date.toISOString() do Node sempre produz); a conversao
   -- implicita do MariaDB nao entende o separador 'T' nem o sufixo 'Z' de UTC.
-  SET v_expires_at = REPLACE(REPLACE(JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.expires_at')), 'T', ' '), 'Z', '');
-  SET v_ip_hash = JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.ip_hash'));
-  SET v_user_agent = JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.user_agent'));
+  SET v_expires_at = CONVERT_TZ(REPLACE(REPLACE(JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.expires_at')), 'T', ' '), 'Z', ''), '+00:00', @@session.time_zone);
+  SET v_ip_hash = NULLIF(JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.ip_hash')), 'null');
+  SET v_user_agent = NULLIF(JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.user_agent')), 'null');
 
   IF v_user_id IS NULL OR v_token_hash IS NULL OR v_expires_at IS NULL THEN
     SET p_object_output = JSON_OBJECT(
@@ -345,7 +345,7 @@ BEGIN
         'success', TRUE, 'code', 'SUCCESS', 'message', 'Usuario autenticado.',
         'data', JSON_OBJECT(
           'user', JSON_OBJECT('id', v_user_id, 'name', v_name, 'email', v_email, 'status', v_status),
-          'spaces', v_spaces
+          'spaces', JSON_EXTRACT(v_spaces, '$')
         ),
         'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
       );
@@ -383,7 +383,7 @@ BEGIN
   SET v_token_hash = JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.token_hash'));
   -- Aceita ISO 8601 (formato que Date.toISOString() do Node sempre produz); a conversao
   -- implicita do MariaDB nao entende o separador 'T' nem o sufixo 'Z' de UTC.
-  SET v_expires_at = REPLACE(REPLACE(JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.expires_at')), 'T', ' '), 'Z', '');
+  SET v_expires_at = CONVERT_TZ(REPLACE(REPLACE(JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.expires_at')), 'T', ' '), 'Z', ''), '+00:00', @@session.time_zone);
 
   IF v_email IS NULL OR v_email = '' OR v_token_hash IS NULL OR v_expires_at IS NULL THEN
     SET p_object_output = JSON_OBJECT(

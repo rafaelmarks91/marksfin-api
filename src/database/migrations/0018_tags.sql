@@ -1,11 +1,13 @@
--- MarksFin — tags de lançamentos (agrupamentos livres: "Cartão de crédito", "Viagem", ...).
+-- MarksFin — tags das linhas da planilha (agrupamentos livres: "Cartão de crédito", "Viagem", ...).
 --
--- Diferente da categoria (uma por lançamento, separa receita de despesa), a tag é transversal:
--- um lançamento pode ter várias, de qualquer tipo, e uma tag junta lançamentos de categorias e
--- contas diferentes. Serve para responder "quanto passou no cartão este mês?" sem criar uma
--- conta falsa.
+-- Em produção os lançamentos são a planilha categoria × mês (ADR-007/008): cada linha
+-- (`budget_rows`) é uma despesa ou receita com valores por mês. A tag é transversal à
+-- categoria — uma linha pode ter várias tags, e uma tag junta linhas de categorias e perfis
+-- diferentes. Serve para responder "quanto passou no cartão este mês?" somando os valores das
+-- linhas marcadas, sem criar uma categoria falsa.
 --
--- AINDA NÃO VALIDADA CONTRA UM MARIADB REAL. Roteiro em src/database/validation/tags.sql.
+-- As procedures da planilha não mudam: as tags têm PBDs próprias (listar o mapa linha → tags e
+-- definir as tags de uma linha). Roteiro de validação em src/database/validation/tags.sql.
 -- Comentários fora dos blocos DELIMITER nunca terminam linha com ponto e vírgula (o runner de
 -- migração corta ali).
 
@@ -22,17 +24,20 @@ CREATE TABLE IF NOT EXISTS tags (
   CONSTRAINT fk_tags_space FOREIGN KEY (space_id) REFERENCES financial_spaces (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Vínculo lançamento × tag. Arquivar a tag não apaga os vínculos (o histórico continua
--- agrupado). Numa transferência, as duas pontas recebem as mesmas tags.
-CREATE TABLE IF NOT EXISTS transaction_tags (
-  transaction_id CHAR(36) NOT NULL,
+-- Vínculo linha da planilha × tag. Arquivar a tag não apaga os vínculos (o histórico continua
+-- agrupado). Apagar a linha apaga os vínculos dela.
+CREATE TABLE IF NOT EXISTS budget_row_tags (
+  budget_row_id CHAR(36) NOT NULL,
   tag_id CHAR(36) NOT NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  PRIMARY KEY (transaction_id, tag_id),
-  KEY transaction_tags_tag_idx (tag_id),
-  CONSTRAINT fk_transaction_tags_transaction FOREIGN KEY (transaction_id) REFERENCES transactions (id) ON DELETE CASCADE,
-  CONSTRAINT fk_transaction_tags_tag FOREIGN KEY (tag_id) REFERENCES tags (id) ON DELETE CASCADE
+  PRIMARY KEY (budget_row_id, tag_id),
+  KEY budget_row_tags_tag_idx (tag_id),
+  CONSTRAINT fk_budget_row_tags_row FOREIGN KEY (budget_row_id) REFERENCES budget_rows (id) ON DELETE CASCADE,
+  CONSTRAINT fk_budget_row_tags_tag FOREIGN KEY (tag_id) REFERENCES tags (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Versão anterior deste arquivo (nunca aplicada em produção) ligava tags a lançamentos.
+DROP TABLE IF EXISTS transaction_tags;
 
 DELIMITER $$
 
@@ -56,7 +61,7 @@ END$$
 
 DROP PROCEDURE IF EXISTS sp_tag_json$$
 
--- Objeto JSON de uma tag, com quantos lançamentos ativos a usam.
+-- Objeto JSON de uma tag, com quantas linhas da planilha a usam.
 CREATE PROCEDURE sp_tag_json(IN p_tag_id CHAR(36), OUT p_json JSON)
 BEGIN
   SET p_json = (
@@ -65,11 +70,7 @@ BEGIN
              'name', t.name,
              'color', t.color,
              'is_archived', IF(t.is_archived, 1, 0),
-             'transactions_count', (
-               SELECT COUNT(*) FROM transaction_tags tt
-                 JOIN transactions tr ON tr.id = tt.transaction_id
-                WHERE tt.tag_id = t.id AND tr.deleted_at IS NULL
-             )
+             'rows_count', (SELECT COUNT(*) FROM budget_row_tags brt WHERE brt.tag_id = t.id)
            )
       FROM tags t
      WHERE t.id = p_tag_id
@@ -78,63 +79,159 @@ END$$
 
 DROP PROCEDURE IF EXISTS sp_lancamento_tags_definir$$
 
--- Auxiliar para as PBDs de lançamento (lancamento_criar / lancamento_atualizar, ainda não
--- escritas): substitui o conjunto de tags de um lançamento por `p_tag_ids` (array JSON de ids).
--- Se o lançamento for uma transferência, aplica às duas pontas. Não abre transação — roda dentro
--- da transação de quem chama. Devolve p_erro = 'TAG_NAO_ENCONTRADA' se algum id não for uma tag
--- ativa do espaço, ou 'TAGS_DEMAIS' acima de 10, e nesse caso não altera nada.
-CREATE PROCEDURE sp_lancamento_tags_definir(
-  IN p_space_id CHAR(36),
-  IN p_transaction_id CHAR(36),
-  IN p_tag_ids JSON,
-  OUT p_erro VARCHAR(40)
-)
+DROP PROCEDURE IF EXISTS sp_pbd_planilha_tags_listar$$
+
+-- pbd_id: planilha_tags_listar — membro do espaço. Mapa linha → tags de todas as linhas do
+-- espaço que têm alguma tag (as arquivadas incluídas, para o histórico continuar agrupado).
+-- O app junta com planilha_linhas_listar.
+CREATE PROCEDURE sp_pbd_planilha_tags_listar(IN p_payload JSON, OUT p_object_output JSON)
 BEGIN
+  DECLARE v_user_id CHAR(36);
+  DECLARE v_space_id CHAR(36);
+  DECLARE v_role VARCHAR(10);
+  DECLARE v_items JSON;
+  DECLARE v_error_message TEXT DEFAULT NULL;
+
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    GET DIAGNOSTICS CONDITION 1 v_error_message = MESSAGE_TEXT;
+    SET p_object_output = JSON_OBJECT(
+      'success', FALSE, 'code', 'ERRO_INTERNO', 'message', COALESCE(v_error_message, 'Erro ao listar tags da planilha.'),
+      'data', JSON_OBJECT(), 'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
+    );
+  END;
+
+  SET v_user_id = JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.usuario_id'));
+  SET v_space_id = JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.space_id'));
+
+  CALL sp_tag_papel(v_space_id, v_user_id, v_role);
+
+  IF v_role IS NULL THEN
+    SET p_object_output = JSON_OBJECT(
+      'success', FALSE, 'code', 'ACESSO_NEGADO', 'message', 'Você não tem acesso a este espaço.',
+      'data', JSON_OBJECT(), 'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
+    );
+  ELSE
+    SET v_items = (
+      SELECT COALESCE(JSON_ARRAYAGG(JSON_OBJECT('row_id', x.budget_row_id, 'tag_ids', JSON_EXTRACT(x.tag_ids, '$'))), JSON_ARRAY())
+        FROM (
+          SELECT brt.budget_row_id, JSON_ARRAYAGG(brt.tag_id) AS tag_ids
+            FROM budget_row_tags brt
+            JOIN budget_rows br ON br.id = brt.budget_row_id
+           WHERE br.space_id = v_space_id
+           GROUP BY brt.budget_row_id
+        ) x
+    );
+
+    SET p_object_output = JSON_OBJECT(
+      'success', TRUE, 'code', 'SUCCESS', 'message', 'Tags da planilha listadas.',
+      'data', JSON_OBJECT('items', JSON_EXTRACT(v_items, '$')), 'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
+    );
+  END IF;
+END$$
+
+DROP PROCEDURE IF EXISTS sp_pbd_planilha_linha_tags_definir$$
+
+-- pbd_id: planilha_linha_tags_definir — só OWNER. Substitui o conjunto de tags de uma linha por
+-- `tag_ids` (array JSON, vazio limpa). Até 10 tags. Toda tag nova precisa ser ativa e do mesmo
+-- espaço — uma tag arquivada que a linha já tinha pode ficar.
+CREATE PROCEDURE sp_pbd_planilha_linha_tags_definir(IN p_payload JSON, OUT p_object_output JSON)
+BEGIN
+  DECLARE v_user_id CHAR(36);
+  DECLARE v_space_id CHAR(36);
+  DECLARE v_role VARCHAR(10);
+  DECLARE v_row_id CHAR(36);
+  DECLARE v_found CHAR(36);
+  DECLARE v_tag_ids JSON;
   DECLARE v_total INT;
   DECLARE v_i INT DEFAULT 0;
   DECLARE v_tag_id CHAR(36);
-  DECLARE v_group_id CHAR(36);
+  DECLARE v_erro VARCHAR(40) DEFAULT NULL;
+  DECLARE v_result JSON;
+  DECLARE v_error_message TEXT DEFAULT NULL;
 
-  SET p_erro = NULL;
-  SET v_total = COALESCE(JSON_LENGTH(p_tag_ids), 0);
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    GET DIAGNOSTICS CONDITION 1 v_error_message = MESSAGE_TEXT;
+    ROLLBACK;
+    DROP TEMPORARY TABLE IF EXISTS tmp_tag_ids;
+    SET p_object_output = JSON_OBJECT(
+      'success', FALSE, 'code', 'ERRO_INTERNO', 'message', COALESCE(v_error_message, 'Erro ao definir tags da linha.'),
+      'data', JSON_OBJECT(), 'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
+    );
+  END;
 
-  IF v_total > 10 THEN
-    SET p_erro = 'TAGS_DEMAIS';
+  SET v_user_id = JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.usuario_id'));
+  SET v_space_id = JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.space_id'));
+  SET v_row_id = JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.row_id'));
+  SET v_tag_ids = JSON_EXTRACT(p_payload, '$.tag_ids');
+
+  CALL sp_tag_papel(v_space_id, v_user_id, v_role);
+  SET v_found = (SELECT br.id FROM budget_rows br WHERE br.id = v_row_id AND br.space_id = v_space_id LIMIT 1);
+
+  IF v_role IS NULL OR v_role <> 'OWNER' THEN
+    SET p_object_output = JSON_OBJECT(
+      'success', FALSE, 'code', 'ACESSO_NEGADO', 'message', 'Apenas o proprietário pode alterar as tags.',
+      'data', JSON_OBJECT(), 'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
+    );
+  ELSEIF v_found IS NULL THEN
+    SET p_object_output = JSON_OBJECT(
+      'success', FALSE, 'code', 'LINHA_NAO_ENCONTRADA', 'message', 'Linha da planilha não encontrada.',
+      'data', JSON_OBJECT(), 'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
+    );
+  ELSEIF v_tag_ids IS NULL OR JSON_TYPE(v_tag_ids) <> 'ARRAY' THEN
+    SET p_object_output = JSON_OBJECT(
+      'success', FALSE, 'code', 'DADOS_OBRIGATORIOS', 'message', 'Informe a lista de tags.',
+      'data', JSON_OBJECT(), 'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
+    );
   ELSE
+    SET v_total = JSON_LENGTH(v_tag_ids);
+
     DROP TEMPORARY TABLE IF EXISTS tmp_tag_ids;
     CREATE TEMPORARY TABLE tmp_tag_ids (tag_id CHAR(36) NOT NULL PRIMARY KEY);
 
     WHILE v_i < v_total DO
-      SET v_tag_id = JSON_UNQUOTE(JSON_EXTRACT(p_tag_ids, CONCAT('$[', v_i, ']')));
+      SET v_tag_id = JSON_UNQUOTE(JSON_EXTRACT(v_tag_ids, CONCAT('$[', v_i, ']')));
       IF EXISTS (
         SELECT 1 FROM tags t
-         WHERE t.id = v_tag_id AND t.space_id = p_space_id AND t.is_archived = FALSE
+         WHERE t.id = v_tag_id AND t.space_id = v_space_id
+           AND (t.is_archived = FALSE
+                OR EXISTS (SELECT 1 FROM budget_row_tags brt WHERE brt.budget_row_id = v_row_id AND brt.tag_id = t.id))
       ) THEN
         INSERT IGNORE INTO tmp_tag_ids (tag_id) VALUES (v_tag_id);
       ELSE
-        SET p_erro = 'TAG_NAO_ENCONTRADA';
+        SET v_erro = 'TAG_NAO_ENCONTRADA';
       END IF;
       SET v_i = v_i + 1;
     END WHILE;
 
-    IF p_erro IS NULL THEN
-      SET v_group_id = (
-        SELECT tr.transfer_group_id FROM transactions tr
-         WHERE tr.id = p_transaction_id AND tr.space_id = p_space_id
-         LIMIT 1
+    IF v_erro IS NULL AND (SELECT COUNT(*) FROM tmp_tag_ids) > 10 THEN
+      SET v_erro = 'TAGS_DEMAIS';
+    END IF;
+
+    IF v_erro IS NOT NULL THEN
+      SET p_object_output = JSON_OBJECT(
+        'success', FALSE, 'code', v_erro,
+        'message', IF(v_erro = 'TAGS_DEMAIS', 'Use no máximo 10 tags por linha.', 'Tag não encontrada neste espaço.'),
+        'data', JSON_OBJECT(), 'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
       );
+    ELSE
+      START TRANSACTION;
+      DELETE FROM budget_row_tags WHERE budget_row_id = v_row_id;
+      INSERT INTO budget_row_tags (budget_row_id, tag_id) SELECT v_row_id, x.tag_id FROM tmp_tag_ids x;
+      INSERT INTO audit_logs (space_id, actor_user_id, action, entity_type, entity_id, metadata)
+      VALUES (v_space_id, v_user_id, 'budget_row.tags_set', 'budget_row', v_row_id,
+              JSON_OBJECT('tag_ids', JSON_EXTRACT(v_tag_ids, '$')));
+      COMMIT;
 
-      DELETE tt FROM transaction_tags tt
-        JOIN transactions tr ON tr.id = tt.transaction_id
-       WHERE tr.space_id = p_space_id
-         AND (tr.id = p_transaction_id OR (v_group_id IS NOT NULL AND tr.transfer_group_id = v_group_id));
-
-      INSERT INTO transaction_tags (transaction_id, tag_id)
-      SELECT tr.id, x.tag_id
-        FROM transactions tr
-       CROSS JOIN tmp_tag_ids x
-       WHERE tr.space_id = p_space_id
-         AND (tr.id = p_transaction_id OR (v_group_id IS NOT NULL AND tr.transfer_group_id = v_group_id));
+      SET v_result = (
+        SELECT COALESCE(JSON_ARRAYAGG(x.tag_id), JSON_ARRAY()) FROM tmp_tag_ids x
+      );
+      SET p_object_output = JSON_OBJECT(
+        'success', TRUE, 'code', 'SUCCESS', 'message', 'Tags da linha atualizadas.',
+        'data', JSON_OBJECT('row_id', v_row_id, 'tag_ids', JSON_EXTRACT(v_result, '$')),
+        'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
+      );
     END IF;
 
     DROP TEMPORARY TABLE IF EXISTS tmp_tag_ids;
@@ -144,7 +241,7 @@ END$$
 DROP PROCEDURE IF EXISTS sp_pbd_tags_listar$$
 
 -- pbd_id: tags_listar — membro do espaço. Ativas primeiro, por nome. `include_archived` = true
--- traz também as arquivadas (tela de gestão); o seletor de tags do lançamento usa só as ativas.
+-- traz também as arquivadas (tela de gestão); o seletor de tags da linha usa só as ativas.
 CREATE PROCEDURE sp_pbd_tags_listar(IN p_payload JSON, OUT p_object_output JSON)
 BEGIN
   DECLARE v_user_id CHAR(36);
@@ -180,11 +277,7 @@ BEGIN
              'name', t.name,
              'color', t.color,
              'is_archived', IF(t.is_archived, 1, 0),
-             'transactions_count', (
-               SELECT COUNT(*) FROM transaction_tags tt
-                 JOIN transactions tr ON tr.id = tt.transaction_id
-                WHERE tt.tag_id = t.id AND tr.deleted_at IS NULL
-             )
+             'rows_count', (SELECT COUNT(*) FROM budget_row_tags brt WHERE brt.tag_id = t.id)
            ) ORDER BY t.is_archived, t.name), JSON_ARRAY())
       INTO v_tags
       FROM tags t
@@ -358,8 +451,8 @@ END$$
 
 DROP PROCEDURE IF EXISTS sp_pbd_tag_arquivar$$
 
--- pbd_id: tag_arquivar — só OWNER. "Exclusão" da tag: some do seletor, mas os lançamentos
--- continuam vinculados e o filtro por ela segue funcionando no histórico.
+-- pbd_id: tag_arquivar — só OWNER. "Exclusão" da tag: some do seletor, mas as linhas
+-- continuam vinculadas e o filtro por ela segue funcionando no histórico.
 CREATE PROCEDURE sp_pbd_tag_arquivar(IN p_payload JSON, OUT p_object_output JSON)
 BEGIN
   DECLARE v_user_id CHAR(36);
@@ -413,8 +506,10 @@ END$$
 DELIMITER ;
 
 INSERT INTO sys_pbd_ctrl (pbd_id, procedure_alvo, descricao) VALUES
-  ('tags_listar', 'sp_pbd_tags_listar', 'Lista tags do espaco com contagem de lancamentos.'),
+  ('tags_listar', 'sp_pbd_tags_listar', 'Lista tags do espaco com contagem de linhas da planilha.'),
   ('tag_criar', 'sp_pbd_tag_criar', 'Cria tag (ou reativa arquivada com o mesmo nome).'),
   ('tag_atualizar', 'sp_pbd_tag_atualizar', 'Renomeia, troca cor ou reativa tag.'),
-  ('tag_arquivar', 'sp_pbd_tag_arquivar', 'Arquiva tag mantendo os vinculos com lancamentos.')
+  ('tag_arquivar', 'sp_pbd_tag_arquivar', 'Arquiva tag mantendo os vinculos com linhas da planilha.'),
+  ('planilha_tags_listar', 'sp_pbd_planilha_tags_listar', 'Mapa linha da planilha -> tags.'),
+  ('planilha_linha_tags_definir', 'sp_pbd_planilha_linha_tags_definir', 'Substitui as tags de uma linha da planilha.')
 ON DUPLICATE KEY UPDATE procedure_alvo = VALUES(procedure_alvo), descricao = VALUES(descricao);

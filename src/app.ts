@@ -7,6 +7,15 @@ import errorHandlerPlugin from './plugins/error-handler.js';
 import databasePlugin from './plugins/database.js';
 import authPlugin from './plugins/auth.js';
 import healthRoutes from './modules/health/health.routes.js';
+import authRoutes from './modules/auth/auth.routes.js';
+import spacesRoutes from './modules/spaces/spaces.routes.js';
+import categoriesRoutes from './modules/categories/categories.routes.js';
+import budgetRoutes from './modules/budget/budget.routes.js';
+import categoryLinksRoutes from './modules/categoryLinks/categoryLinks.routes.js';
+import invitationsRoutes from './modules/invitations/invitations.routes.js';
+import dashboardRoutes from './modules/dashboard/dashboard.routes.js';
+import adminRoutes from './modules/admin/admin.routes.js';
+import notificationsRoutes from './modules/notifications/notifications.routes.js';
 import investmentsRoutes from './modules/investments/investments.routes.js';
 import tagsRoutes from './modules/tags/tags.routes.js';
 
@@ -37,12 +46,17 @@ function resolveAppOrigin(): boolean | string | string[] {
     .map((origin) => origin.trim())
     .filter((origin) => origin.length > 0);
 
-  return origins.length > 1 ? origins : origins[0];
+  // Sempre lista: com uma string só, o @fastify/cors devolve o domínio configurado para
+  // qualquer origem; com lista, só responde à origem que bate.
+  return origins;
 }
 
 export function buildApp() {
   const fastify = Fastify({
     genReqId,
+    // Em produção o Apache local repassa as requisições: confiar no X-Forwarded-* só quando
+    // vem do loopback faz `request.ip`/`protocol` refletirem o cliente real.
+    trustProxy: 'loopback',
     logger: {
       level: env.NODE_ENV === 'test' ? 'silent' : 'info',
     },
@@ -50,15 +64,25 @@ export function buildApp() {
 
   fastify.register(cors, {
     origin: resolveAppOrigin(),
+    credentials: true,
   });
 
   fastify.register(errorHandlerPlugin);
   fastify.register(databasePlugin);
-  fastify.register(authPlugin);
 
   fastify.register(
     async (instance) => {
+      instance.register(authPlugin);
       instance.register(healthRoutes);
+      instance.register(authRoutes);
+      instance.register(spacesRoutes);
+      instance.register(categoriesRoutes);
+      instance.register(budgetRoutes);
+      instance.register(categoryLinksRoutes);
+      instance.register(invitationsRoutes);
+      instance.register(dashboardRoutes);
+      instance.register(adminRoutes);
+      instance.register(notificationsRoutes);
       instance.register(investmentsRoutes);
       instance.register(tagsRoutes);
     },

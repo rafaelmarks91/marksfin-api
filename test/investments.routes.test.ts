@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { ProcedureError } from '../src/shared/errors.js';
-import { hashSessionToken } from '../src/shared/session.js';
+import { hashToken } from '../src/shared/security.js';
+import { SESSION_COOKIE_NAME } from '../src/plugins/auth.js';
 
 // As rotas só falam com o banco pelo executor de PBD: simulando-o, os testes cobrem validação,
 // autenticação, mapeamento de payload e de erros sem MariaDB.
@@ -21,7 +22,7 @@ const ACCOUNT_ID = '5c5d9a1e-1b9f-4e3a-9d8e-0c2b1f3a4d55';
 const ASSET_ID = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
 const OPERATION_ID = 'b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e';
 const SESSION_TOKEN = 'token-de-teste';
-const cookie = `mf_session=${SESSION_TOKEN}`;
+const cookie = `${SESSION_COOKIE_NAME}=${SESSION_TOKEN}`;
 
 function envelope(data: unknown, meta: Record<string, unknown> = {}) {
   return { success: true, code: 'SUCCESS', message: 'ok', data, errors: [], meta, durationMs: 1 };
@@ -82,7 +83,7 @@ describe('autenticação', () => {
     });
 
     const [sessionCall] = pbdCalls('sessao_validar');
-    expect(sessionCall?.token_hash).toBe(hashSessionToken(SESSION_TOKEN));
+    expect(sessionCall?.token_hash).toBe(hashToken(SESSION_TOKEN));
     expect(JSON.stringify(sessionCall)).not.toContain(SESSION_TOKEN);
   });
 
@@ -416,5 +417,34 @@ describe('POST /spaces/:spaceId/assets', () => {
       },
     });
     expect(created.statusCode).toBe(201);
+  });
+});
+
+describe('corretoras', () => {
+  it('lists brokers', async () => {
+    mockPbds(() => envelope({ items: [{ id: ACCOUNT_ID, name: 'XP', profile: 'PF' }] }));
+
+    const response = await app.inject({
+      method: 'GET',
+      url: `/api/v1/spaces/${SPACE_ID}/portfolio/brokers`,
+      headers: { cookie },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual([{ id: ACCOUNT_ID, name: 'XP', profile: 'PF' }]);
+  });
+
+  it('creates a broker with PF as the default profile', async () => {
+    mockPbds(() => envelope({ broker: { id: ACCOUNT_ID, name: 'XP', profile: 'PF' } }));
+
+    const response = await app.inject({
+      method: 'POST',
+      url: `/api/v1/spaces/${SPACE_ID}/portfolio/brokers`,
+      headers: { cookie },
+      payload: { name: '  XP  ' },
+    });
+
+    expect(response.statusCode).toBe(201);
+    expect(pbdCalls('corretora_criar')[0]).toMatchObject({ name: 'XP', profile: 'PF' });
   });
 });

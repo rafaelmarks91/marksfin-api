@@ -1,28 +1,28 @@
--- Roteiro de validação das tags (0007_tags.sql). Rode num banco de validação, nunca no de
+-- Roteiro de validação das tags das linhas da planilha (0018_tags.sql). Rode num banco de validação, nunca no de
 -- produção — cria e apaga um usuário e um espaço de teste:
 --
 --   mariadb marksfin_validacao < src/database/validation/tags.sql
 --
 -- A última consulta lista cada caso com OK ou FALHOU.
 
-SET @owner = UUID(), @viewer = UUID(), @space = UUID(), @account = UUID(), @savings = UUID();
-SET @expense = UUID(), @transfer_out = UUID(), @transfer_in = UUID(), @group = UUID();
+SET @owner = UUID(), @viewer = UUID(), @space = UUID(), @other_space = UUID(), @category = UUID();
+SET @row = UUID(), @row2 = UUID(), @other_row = UUID(), @other_category = UUID();
 
 INSERT INTO users (id, name, email, password_hash) VALUES
   (@owner, 'Validação Dono', CONCAT('dono-', @owner, '@validacao.invalid'), 'x'),
   (@viewer, 'Validação Leitor', CONCAT('leitor-', @viewer, '@validacao.invalid'), 'x');
-INSERT INTO financial_spaces (id, name) VALUES (@space, 'Validação tags');
+INSERT INTO financial_spaces (id, name) VALUES (@space, 'Validação tags'), (@other_space, 'Validação tags 2');
 INSERT INTO space_members (id, space_id, user_id, role) VALUES
   (UUID(), @space, @owner, 'OWNER'),
-  (UUID(), @space, @viewer, 'VIEWER');
-INSERT INTO accounts (id, space_id, name, type, initial_balance, initial_balance_date) VALUES
-  (@account, @space, 'Conta', 'CHECKING', 0, '2026-01-01'),
-  (@savings, @space, 'Reserva', 'SAVINGS', 0, '2026-01-01');
--- Lançamentos inseridos direto: as PBDs de lançamento ainda não existem.
-INSERT INTO transactions (id, space_id, account_id, type, amount, description, transaction_date, transfer_group_id, created_by) VALUES
-  (@expense, @space, @account, 'EXPENSE', 612.40, 'Supermercado', '2026-09-08', NULL, @owner),
-  (@transfer_out, @space, @account, 'TRANSFER_OUT', 1000, 'Para reserva', '2026-09-14', @group, @owner),
-  (@transfer_in, @space, @savings, 'TRANSFER_IN', 1000, 'Da conta', '2026-09-14', @group, @owner);
+  (UUID(), @space, @viewer, 'VIEWER'),
+  (UUID(), @other_space, @owner, 'OWNER');
+INSERT INTO categories (id, space_id, name, type) VALUES
+  (@category, @space, 'Cartões', 'EXPENSE'),
+  (@other_category, @other_space, 'Cartões', 'EXPENSE');
+INSERT INTO budget_rows (id, space_id, category_id, profile, description) VALUES
+  (@row, @space, @category, 'PF', 'Nubank'),
+  (@row2, @space, @category, 'PF', 'Itaú'),
+  (@other_row, @other_space, @other_category, 'PF', 'Outro espaço');
 
 DROP TEMPORARY TABLE IF EXISTS tmp_validacao;
 CREATE TEMPORARY TABLE tmp_validacao (
@@ -59,32 +59,49 @@ CALL sp_sys_execucao_pbd(JSON_OBJECT('pbd_id', 'tag_criar', 'usuario_id', @owner
   'name', 'Viagem', 'color', '#FFB020'), @out);
 SET @trip = JSON_UNQUOTE(JSON_EXTRACT(@out, '$.data.tag.id'));
 
--- Vínculos (auxiliar usada pelas futuras PBDs de lançamento)
-CALL sp_lancamento_tags_definir(@space, @expense, JSON_ARRAY(@card, @trip, @card), @erro);
-SELECT COUNT(*) INTO @n FROM transaction_tags WHERE transaction_id = @expense;
+-- Vínculos linha da planilha × tag
+CALL sp_sys_execucao_pbd(JSON_OBJECT('pbd_id', 'planilha_linha_tags_definir', 'usuario_id', @owner, 'space_id', @space,
+  'row_id', @row, 'tag_ids', JSON_ARRAY(@card, @trip, @card)), @out);
+SELECT COUNT(*) INTO @n FROM budget_row_tags WHERE budget_row_id = @row;
 INSERT INTO tmp_validacao (caso, esperado, obtido) VALUES
-  ('definir tags (ignora repetida)', 'sem erro/2', CONCAT_WS('/', COALESCE(@erro, 'sem erro'), @n));
+  ('definir tags (ignora repetida)', 'SUCCESS/2/2',
+   CONCAT_WS('/', JSON_UNQUOTE(JSON_EXTRACT(@out, '$.code')), JSON_LENGTH(JSON_EXTRACT(@out, '$.data.tag_ids')), @n));
 
-CALL sp_lancamento_tags_definir(@space, @expense, JSON_ARRAY(@card, UUID()), @erro);
-SELECT COUNT(*) INTO @n FROM transaction_tags WHERE transaction_id = @expense;
+CALL sp_sys_execucao_pbd(JSON_OBJECT('pbd_id', 'planilha_linha_tags_definir', 'usuario_id', @owner, 'space_id', @space,
+  'row_id', @row, 'tag_ids', JSON_ARRAY(@card, UUID())), @out);
+SELECT COUNT(*) INTO @n FROM budget_row_tags WHERE budget_row_id = @row;
 INSERT INTO tmp_validacao (caso, esperado, obtido) VALUES
-  ('tag inexistente não altera nada', 'TAG_NAO_ENCONTRADA/2', CONCAT_WS('/', @erro, @n));
+  ('tag inexistente não altera nada', 'TAG_NAO_ENCONTRADA/2', CONCAT_WS('/', JSON_UNQUOTE(JSON_EXTRACT(@out, '$.code')), @n));
 
-CALL sp_lancamento_tags_definir(@space, @transfer_out, JSON_ARRAY(@trip), @erro);
-SELECT COUNT(*) INTO @n FROM transaction_tags WHERE tag_id = @trip AND transaction_id IN (@transfer_out, @transfer_in);
+CALL sp_sys_execucao_pbd(JSON_OBJECT('pbd_id', 'planilha_linha_tags_definir', 'usuario_id', @viewer, 'space_id', @space,
+  'row_id', @row, 'tag_ids', JSON_ARRAY()), @out);
 INSERT INTO tmp_validacao (caso, esperado, obtido) VALUES
-  ('transferência: as duas pontas recebem a tag', '2', @n);
+  ('leitor não altera tags da linha', 'ACESSO_NEGADO', JSON_UNQUOTE(JSON_EXTRACT(@out, '$.code')));
 
-CALL sp_lancamento_tags_definir(@space, @expense, JSON_ARRAY(@card), @erro);
-SELECT COUNT(*) INTO @n FROM transaction_tags WHERE transaction_id = @expense;
+CALL sp_sys_execucao_pbd(JSON_OBJECT('pbd_id', 'planilha_linha_tags_definir', 'usuario_id', @owner, 'space_id', @space,
+  'row_id', @other_row, 'tag_ids', JSON_ARRAY(@card)), @out);
+INSERT INTO tmp_validacao (caso, esperado, obtido) VALUES
+  ('linha de outro espaço', 'LINHA_NAO_ENCONTRADA', JSON_UNQUOTE(JSON_EXTRACT(@out, '$.code')));
+
+CALL sp_sys_execucao_pbd(JSON_OBJECT('pbd_id', 'planilha_linha_tags_definir', 'usuario_id', @owner, 'space_id', @space,
+  'row_id', @row2, 'tag_ids', JSON_ARRAY(@trip)), @out);
+CALL sp_sys_execucao_pbd(JSON_OBJECT('pbd_id', 'planilha_linha_tags_definir', 'usuario_id', @owner, 'space_id', @space,
+  'row_id', @row, 'tag_ids', JSON_ARRAY(@card)), @out);
+SELECT COUNT(*) INTO @n FROM budget_row_tags WHERE budget_row_id = @row;
 INSERT INTO tmp_validacao (caso, esperado, obtido) VALUES ('substituir conjunto de tags', '1', @n);
+
+CALL sp_sys_execucao_pbd(JSON_OBJECT('pbd_id', 'planilha_tags_listar', 'usuario_id', @viewer, 'space_id', @space), @out);
+INSERT INTO tmp_validacao (caso, esperado, obtido) VALUES
+  ('mapa linha → tags (leitor), só deste espaço', 'ARRAY/2/ARRAY',
+   CONCAT_WS('/', JSON_TYPE(JSON_EXTRACT(@out, '$.data.items')), JSON_LENGTH(JSON_EXTRACT(@out, '$.data.items')),
+     JSON_TYPE(JSON_EXTRACT(@out, '$.data.items[0].tag_ids'))));
 
 CALL sp_sys_execucao_pbd(JSON_OBJECT('pbd_id', 'tags_listar', 'usuario_id', @viewer, 'space_id', @space), @out);
 INSERT INTO tmp_validacao (caso, esperado, obtido) VALUES
-  ('listar (leitor): lista JSON, por nome, com contagem', 'ARRAY/Cartão de crédito/1/Viagem/2',
+  ('listar (leitor): lista JSON, por nome, com contagem', 'ARRAY/Cartão de crédito/1/Viagem/1',
    CONCAT_WS('/', JSON_TYPE(JSON_EXTRACT(@out, '$.data.tags')),
-     JSON_UNQUOTE(JSON_EXTRACT(@out, '$.data.tags[0].name')), JSON_EXTRACT(@out, '$.data.tags[0].transactions_count'),
-     JSON_UNQUOTE(JSON_EXTRACT(@out, '$.data.tags[1].name')), JSON_EXTRACT(@out, '$.data.tags[1].transactions_count')));
+     JSON_UNQUOTE(JSON_EXTRACT(@out, '$.data.tags[0].name')), JSON_EXTRACT(@out, '$.data.tags[0].rows_count'),
+     JSON_UNQUOTE(JSON_EXTRACT(@out, '$.data.tags[1].name')), JSON_EXTRACT(@out, '$.data.tags[1].rows_count')));
 
 -- Arquivar, listar e reativar
 CALL sp_sys_execucao_pbd(JSON_OBJECT('pbd_id', 'tag_arquivar', 'usuario_id', @owner, 'space_id', @space,
@@ -100,12 +117,18 @@ INSERT INTO tmp_validacao (caso, esperado, obtido) VALUES
    CONCAT_WS('/', JSON_LENGTH(JSON_EXTRACT(@out, '$.data.tags')),
      JSON_UNQUOTE(JSON_EXTRACT(@out, '$.data.tags[1].name')), JSON_EXTRACT(@out, '$.data.tags[1].is_archived')));
 
-SELECT COUNT(*) INTO @n FROM transaction_tags WHERE tag_id = @trip;
-INSERT INTO tmp_validacao (caso, esperado, obtido) VALUES ('arquivar mantém os vínculos', '2', @n);
+SELECT COUNT(*) INTO @n FROM budget_row_tags WHERE tag_id = @trip;
+INSERT INTO tmp_validacao (caso, esperado, obtido) VALUES ('arquivar mantém os vínculos', '1', @n);
 
-CALL sp_lancamento_tags_definir(@space, @expense, JSON_ARRAY(@trip), @erro);
+CALL sp_sys_execucao_pbd(JSON_OBJECT('pbd_id', 'planilha_linha_tags_definir', 'usuario_id', @owner, 'space_id', @space,
+  'row_id', @row, 'tag_ids', JSON_ARRAY(@card, @trip)), @out);
 INSERT INTO tmp_validacao (caso, esperado, obtido) VALUES
-  ('tag arquivada não entra em lançamento', 'TAG_NAO_ENCONTRADA', @erro);
+  ('tag arquivada não entra em linha nova', 'TAG_NAO_ENCONTRADA', JSON_UNQUOTE(JSON_EXTRACT(@out, '$.code')));
+
+CALL sp_sys_execucao_pbd(JSON_OBJECT('pbd_id', 'planilha_linha_tags_definir', 'usuario_id', @owner, 'space_id', @space,
+  'row_id', @row2, 'tag_ids', JSON_ARRAY(@trip, @card)), @out);
+INSERT INTO tmp_validacao (caso, esperado, obtido) VALUES
+  ('tag arquivada que a linha já tinha pode ficar', 'SUCCESS', JSON_UNQUOTE(JSON_EXTRACT(@out, '$.code')));
 
 CALL sp_sys_execucao_pbd(JSON_OBJECT('pbd_id', 'tag_criar', 'usuario_id', @owner, 'space_id', @space,
   'name', 'Viagem', 'color', '#23855B'), @out);
@@ -129,6 +152,7 @@ INSERT INTO tmp_validacao (caso, esperado, obtido) VALUES
 SELECT ordem, caso, esperado, obtido, IF(obtido <=> esperado, 'OK', 'FALHOU') AS status
   FROM tmp_validacao ORDER BY ordem;
 
-DELETE FROM financial_spaces WHERE id = @space;
+DELETE FROM financial_spaces WHERE id IN (@space, @other_space);
+DELETE FROM audit_logs WHERE space_id IN (@space, @other_space);
 DELETE FROM users WHERE id IN (@owner, @viewer);
 DROP TEMPORARY TABLE IF EXISTS tmp_validacao;

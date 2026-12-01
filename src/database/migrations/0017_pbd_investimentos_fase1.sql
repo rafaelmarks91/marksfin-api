@@ -1,10 +1,9 @@
 -- MarksFin — PBDs do módulo de investimentos, fase 1 (catálogo, operações, posição, cotações).
 --
--- Regras em marksfin-app/MODULO-INVESTIMENTOS.md §5. Tabelas em 0005_investimentos.sql.
+-- Regras em marksfin-app/MODULO-INVESTIMENTOS.md §5. Tabelas em 0016_investimentos.sql.
 --
--- AINDA NÃO VALIDADA CONTRA UM MARIADB REAL — escrita num ambiente sem banco. Antes de liberar a
--- rota no front, aplicar com `npm run db:migrate` e rodar o roteiro de validação do
--- backend-backlog.md (seção Investimentos).
+-- Roteiro de validação em src/database/validation/investimentos_fase1.sql (backend-backlog.md,
+-- seção Investimentos).
 --
 -- Convenções deste arquivo:
 --   * entrada em snake_case no payload (`usuario_id`, `space_id`, ...), saída em snake_case no
@@ -1337,6 +1336,122 @@ BEGIN
   END IF;
 END$$
 
+-- ---------------------------------------------------------------------------------------------
+-- Corretoras. A tela de contas saiu do app (ADR-008), mas as operações de investimento ficam
+-- numa conta do tipo INVESTMENT — a corretora. Estas PBDs só enxergam esse tipo de conta, e
+-- nenhuma procedure da planilha ou do dashboard lê `accounts`.
+-- ---------------------------------------------------------------------------------------------
+
+DROP PROCEDURE IF EXISTS sp_pbd_corretoras_listar$$
+
+-- pbd_id: corretoras_listar — membro do espaço. Contas INVESTMENT ativas, por nome.
+CREATE PROCEDURE sp_pbd_corretoras_listar(IN p_payload JSON, OUT p_object_output JSON)
+BEGIN
+  DECLARE v_user_id CHAR(36);
+  DECLARE v_space_id CHAR(36);
+  DECLARE v_role VARCHAR(10);
+  DECLARE v_items JSON;
+  DECLARE v_error_message TEXT DEFAULT NULL;
+
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    GET DIAGNOSTICS CONDITION 1 v_error_message = MESSAGE_TEXT;
+    SET p_object_output = JSON_OBJECT(
+      'success', FALSE, 'code', 'ERRO_INTERNO', 'message', COALESCE(v_error_message, 'Erro ao listar corretoras.'),
+      'data', JSON_OBJECT(), 'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
+    );
+  END;
+
+  SET v_user_id = JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.usuario_id'));
+  SET v_space_id = JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.space_id'));
+
+  CALL sp_inv_papel(v_space_id, v_user_id, v_role);
+
+  IF v_role IS NULL THEN
+    SET p_object_output = JSON_OBJECT(
+      'success', FALSE, 'code', 'ACESSO_NEGADO', 'message', 'Você não tem acesso a este espaço.',
+      'data', JSON_OBJECT(), 'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
+    );
+  ELSE
+    SET v_items = (
+      SELECT COALESCE(JSON_ARRAYAGG(JSON_OBJECT('id', ac.id, 'name', ac.name, 'profile', ac.profile)
+                                    ORDER BY ac.name), JSON_ARRAY())
+        FROM accounts ac
+       WHERE ac.space_id = v_space_id AND ac.type = 'INVESTMENT' AND ac.is_archived = FALSE
+    );
+    SET p_object_output = JSON_OBJECT(
+      'success', TRUE, 'code', 'SUCCESS', 'message', 'Corretoras listadas.',
+      'data', JSON_OBJECT('items', JSON_EXTRACT(v_items, '$')), 'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
+    );
+  END IF;
+END$$
+
+DROP PROCEDURE IF EXISTS sp_pbd_corretora_criar$$
+
+-- pbd_id: corretora_criar — só OWNER. Cria a conta INVESTMENT (saldo inicial zero: o saldo da
+-- corretora é a própria carteira). Nome único entre as corretoras ativas do espaço.
+CREATE PROCEDURE sp_pbd_corretora_criar(IN p_payload JSON, OUT p_object_output JSON)
+BEGIN
+  DECLARE v_user_id CHAR(36);
+  DECLARE v_space_id CHAR(36);
+  DECLARE v_role VARCHAR(10);
+  DECLARE v_name VARCHAR(100);
+  DECLARE v_profile VARCHAR(2);
+  DECLARE v_account_id CHAR(36);
+  DECLARE v_error_message TEXT DEFAULT NULL;
+
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    GET DIAGNOSTICS CONDITION 1 v_error_message = MESSAGE_TEXT;
+    ROLLBACK;
+    SET p_object_output = JSON_OBJECT(
+      'success', FALSE, 'code', 'ERRO_INTERNO', 'message', COALESCE(v_error_message, 'Erro ao cadastrar corretora.'),
+      'data', JSON_OBJECT(), 'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
+    );
+  END;
+
+  SET v_user_id = JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.usuario_id'));
+  SET v_space_id = JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.space_id'));
+  SET v_name = NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.name'))), '');
+  SET v_profile = COALESCE(JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.profile')), 'PF');
+
+  CALL sp_inv_papel(v_space_id, v_user_id, v_role);
+
+  IF v_role IS NULL OR v_role <> 'OWNER' THEN
+    SET p_object_output = JSON_OBJECT(
+      'success', FALSE, 'code', 'ACESSO_NEGADO', 'message', 'Apenas o proprietário pode cadastrar corretoras.',
+      'data', JSON_OBJECT(), 'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
+    );
+  ELSEIF v_name IS NULL OR v_profile NOT IN ('PF', 'PJ') THEN
+    SET p_object_output = JSON_OBJECT(
+      'success', FALSE, 'code', 'DADOS_OBRIGATORIOS', 'message', 'Informe o nome da corretora.',
+      'data', JSON_OBJECT(), 'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
+    );
+  ELSEIF EXISTS (
+    SELECT 1 FROM accounts ac
+     WHERE ac.space_id = v_space_id AND ac.type = 'INVESTMENT' AND ac.is_archived = FALSE AND ac.name = v_name
+  ) THEN
+    SET p_object_output = JSON_OBJECT(
+      'success', FALSE, 'code', 'CORRETORA_JA_CADASTRADA', 'message', 'Já existe uma corretora com este nome.',
+      'data', JSON_OBJECT(), 'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
+    );
+  ELSE
+    SET v_account_id = UUID();
+    START TRANSACTION;
+    INSERT INTO accounts (id, space_id, name, type, profile, initial_balance, initial_balance_date)
+    VALUES (v_account_id, v_space_id, v_name, 'INVESTMENT', v_profile, 0, CURDATE());
+    INSERT INTO audit_logs (space_id, actor_user_id, action, entity_type, entity_id, metadata)
+    VALUES (v_space_id, v_user_id, 'broker.created', 'account', v_account_id, JSON_OBJECT('name', v_name));
+    COMMIT;
+
+    SET p_object_output = JSON_OBJECT(
+      'success', TRUE, 'code', 'SUCCESS', 'message', 'Corretora cadastrada.',
+      'data', JSON_OBJECT('broker', JSON_OBJECT('id', v_account_id, 'name', v_name, 'profile', v_profile)),
+      'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
+    );
+  END IF;
+END$$
+
 DELIMITER ;
 
 INSERT INTO sys_pbd_ctrl (pbd_id, procedure_alvo, descricao) VALUES
@@ -1350,5 +1465,7 @@ INSERT INTO sys_pbd_ctrl (pbd_id, procedure_alvo, descricao) VALUES
   ('carteira_posicoes', 'sp_pbd_carteira_posicoes', 'Posicoes abertas com preco medio e valor de mercado.'),
   ('carteira_resumo', 'sp_pbd_carteira_resumo', 'Totais e alocacao por classe da carteira.'),
   ('cotacoes_ativos_monitorados', 'sp_pbd_cotacoes_ativos_monitorados', 'Ativos globais em carteira, para a rotina de cotacoes.'),
-  ('cotacoes_gravar', 'sp_pbd_cotacoes_gravar', 'Grava fechamentos diarios vindos da rotina de cotacoes.')
+  ('cotacoes_gravar', 'sp_pbd_cotacoes_gravar', 'Grava fechamentos diarios vindos da rotina de cotacoes.'),
+  ('corretoras_listar', 'sp_pbd_corretoras_listar', 'Lista as contas INVESTMENT (corretoras) do espaco.'),
+  ('corretora_criar', 'sp_pbd_corretora_criar', 'Cadastra corretora (conta INVESTMENT).')
 ON DUPLICATE KEY UPDATE procedure_alvo = VALUES(procedure_alvo), descricao = VALUES(descricao);

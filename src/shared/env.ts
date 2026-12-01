@@ -15,6 +15,7 @@ const envSchema = z.object({
   DB_NAME: z.string().default('marksfin'),
   DB_CONNECTION_LIMIT: z.coerce.number().int().positive().default(10),
   SESSION_SECRET: z.string().min(16, 'SESSION_SECRET must have at least 16 characters'),
+  SESSION_TTL_DAYS: z.coerce.number().int().positive().default(30),
   INVITATION_TOKEN_TTL_HOURS: z.coerce.number().int().positive().default(168),
   PASSWORD_RESET_TTL_MINUTES: z.coerce.number().int().positive().default(30),
   SMTP_HOST: z.string().optional(),
@@ -22,6 +23,16 @@ const envSchema = z.object({
   SMTP_USER: z.string().optional(),
   SMTP_PASSWORD: z.string().optional(),
   MAIL_FROM: z.string().optional(),
+  /** URL pública do app principal — destino do clique na notificação push. */
+  APP_URL: z.string().url().default('http://localhost:5173'),
+  ONESIGNAL_APP_ID: z.string().optional(),
+  ONESIGNAL_REST_API_KEY: z.string().optional(),
+  REMINDERS_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((value) => value === 'true'),
+  /** Hora (America/Sao_Paulo) em que os lembretes do dia são gerados e enviados. */
+  REMINDER_HOUR: z.coerce.number().int().min(0).max(23).default(9),
 });
 
 export type Env = z.infer<typeof envSchema>;

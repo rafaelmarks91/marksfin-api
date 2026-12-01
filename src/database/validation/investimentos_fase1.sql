@@ -1,9 +1,9 @@
--- Roteiro de validação das PBDs de investimentos, fase 1 (0006_pbd_investimentos_fase1.sql).
+-- Roteiro de validação das PBDs de investimentos, fase 1 (0017_pbd_investimentos_fase1.sql).
 --
 -- Rode num banco de validação com todas as migrações aplicadas — NÃO no banco de produção,
 -- porque o roteiro cria (e no fim apaga) um usuário, um espaço e um ativo global de teste:
 --
---   CREATE DATABASE marksfin_validacao CHARACTER SET utf8mb4;
+--   CREATE DATABASE IF NOT EXISTS marksfin_validacao CHARACTER SET utf8mb4
 --   DB_NAME=marksfin_validacao npm run db:migrate
 --   mariadb marksfin_validacao < src/database/validation/investimentos_fase1.sql
 --
@@ -208,6 +208,29 @@ CALL sp_sys_execucao_pbd(JSON_OBJECT('pbd_id', 'operacoes_listar', 'usuario_id',
 INSERT INTO tmp_validacao (caso, esperado, obtido) VALUES
   ('listagem: última página sem cursor', '1/null',
    CONCAT_WS('/', JSON_LENGTH(JSON_EXTRACT(@out, '$.data.items')), COALESCE(JSON_EXTRACT(@out, '$.data.next_cursor'), 'null')));
+
+-- Corretoras --------------------------------------------------------------------------------------
+CALL sp_sys_execucao_pbd(JSON_OBJECT('pbd_id', 'corretora_criar', 'usuario_id', @owner, 'space_id', @space,
+  'name', 'Corretora C'), @out);
+INSERT INTO tmp_validacao (caso, esperado, obtido) VALUES
+  ('cadastrar corretora (PF padrão)', 'SUCCESS/PF',
+   CONCAT_WS('/', JSON_UNQUOTE(JSON_EXTRACT(@out, '$.code')), JSON_UNQUOTE(JSON_EXTRACT(@out, '$.data.broker.profile'))));
+
+CALL sp_sys_execucao_pbd(JSON_OBJECT('pbd_id', 'corretora_criar', 'usuario_id', @owner, 'space_id', @space,
+  'name', 'Corretora A'), @out);
+INSERT INTO tmp_validacao (caso, esperado, obtido) VALUES
+  ('corretora com nome repetido', 'CORRETORA_JA_CADASTRADA', JSON_UNQUOTE(JSON_EXTRACT(@out, '$.code')));
+
+CALL sp_sys_execucao_pbd(JSON_OBJECT('pbd_id', 'corretora_criar', 'usuario_id', @viewer, 'space_id', @space,
+  'name', 'Corretora D'), @out);
+INSERT INTO tmp_validacao (caso, esperado, obtido) VALUES
+  ('leitor não cadastra corretora', 'ACESSO_NEGADO', JSON_UNQUOTE(JSON_EXTRACT(@out, '$.code')));
+
+CALL sp_sys_execucao_pbd(JSON_OBJECT('pbd_id', 'corretoras_listar', 'usuario_id', @viewer, 'space_id', @space), @out);
+INSERT INTO tmp_validacao (caso, esperado, obtido) VALUES
+  ('listar corretoras: só INVESTMENT, por nome', 'ARRAY/3/Corretora A',
+   CONCAT_WS('/', JSON_TYPE(JSON_EXTRACT(@out, '$.data.items')), JSON_LENGTH(JSON_EXTRACT(@out, '$.data.items')),
+     JSON_UNQUOTE(JSON_EXTRACT(@out, '$.data.items[0].name'))));
 
 -- Resultado ---------------------------------------------------------------------------------------
 SELECT ordem, caso, esperado, obtido, IF(obtido <=> esperado, 'OK', 'FALHOU') AS status
