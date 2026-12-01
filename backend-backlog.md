@@ -93,20 +93,44 @@ contra o servidor de verdade, não só lidos na documentação):
 - Importação CSV/OFX (P1) — ainda sem PBD definido; entra quando o parsing for desenhado.
 - Papel `EDITOR` (P2) — precisa de PBDs de escrita para convidado, hoje só `VIEWER` existe.
 
-## P2 — Investimentos (schema escrito em `0005_investimentos.sql`)
+## P2 — Investimentos (schema em `0005`, fase 1 em `0006`)
 
 Especificação em [MODULO-INVESTIMENTOS.md](../marksfin-app/MODULO-INVESTIMENTOS.md) e decisão de
 integração com a B3 no [ADR-007](./architecture-decisions.md#adr-007-b3-por-importação-de-extratos-não-pela-api-oficial).
-Só as tabelas existem; nenhuma procedure abaixo foi escrita.
+`[~]` = procedure escrita em `0006_pbd_investimentos_fase1.sql`, rota e testes da API prontos,
+**mas ainda não validada num MariaDB real** (escrita num ambiente sem banco).
 
 Fase 1:
 
-- `ativos_buscar` / `ativo_privado_salvar` / `ativo_preco_manual` — `/spaces/:spaceId/assets`.
-- `operacoes_listar` / `operacao_criar` / `operacao_atualizar` / `operacao_excluir` —
-  `/spaces/:spaceId/portfolio/operations`. Recusa venda maior que a posição.
-- `carteira_resumo` / `carteira_posicoes` / `carteira_posicao_detalhe` — preço médio, valor de
-  mercado e `priceStale`, calculados na procedure.
-- `cotacoes_gravar` (rotina, sem rota HTTP) — grava lote de fechamentos; só para ativos globais.
+- [~] `ativos_buscar` / `ativo_cadastrar` / `ativo_preco_manual` — `/spaces/:spaceId/assets`.
+  `ativo_cadastrar` põe ações, FIIs, ETFs, BDRs, Tesouro e fundos no catálogo global (devolve o
+  existente se o código já estiver lá); renda fixa e "outros" ficam privados do espaço.
+- [~] `operacoes_listar` / `operacao_criar` / `operacao_atualizar` / `operacao_excluir` —
+  `/spaces/:spaceId/portfolio/operations`. Cada escrita reprocessa o histórico do ativo e desfaz
+  tudo se alguma saída ficar sem quantidade (no total ou na corretora).
+- [~] `carteira_resumo` / `carteira_posicoes` — preço médio, valor de mercado e `price_stale`.
+- [ ] `carteira_posicao_detalhe` — ficou para depois; o front usa a listagem de operações
+  filtrada por `assetId`.
+- [~] `cotacoes_ativos_monitorados` / `cotacoes_gravar` (rotina, sem rota HTTP) — usadas pelo
+  processo `marksfin-jobs` (`npm run jobs:cotacoes`), que baixa o `COTAHIST` diário da B3.
+
+Auxiliares sem `pbd_id`: `sp_inv_papel` (papel no espaço), `sp_inv_calcular` (reprocessa o
+histórico em tabelas temporárias), `sp_inv_valorizar` (preços e valor de mercado),
+`sp_inv_operacao_json` e `sp_inv_ativo_json`.
+
+**Como validar a fase 1** (num banco separado, nunca no de produção):
+
+```bash
+mariadb -e "CREATE DATABASE marksfin_validacao CHARACTER SET utf8mb4"
+DB_NAME=marksfin_validacao npm run db:migrate
+mariadb marksfin_validacao < src/database/validation/investimentos_fase1.sql
+```
+
+O roteiro cria um usuário, um espaço e um ativo de teste, passa por compra, venda, preço médio,
+cotação, transferência entre corretoras, permissões e paginação, mostra cada caso com `OK` ou
+`FALHOU` e apaga o que criou. Depois de tudo `OK`, aplicar no banco real com `npm run db:migrate`.
+Antes de ligar a rotina no PM2, rodar `npm run jobs:cotacoes` uma vez à mão para conferir o
+leitor do `COTAHIST` contra um arquivo real da B3.
 
 Fase 2:
 
@@ -126,6 +150,5 @@ Fases 3 e 4:
 - `carteira_rentabilidade` — cota acumulada contra o benchmark pedido.
 - `dashboard_obter` passa a devolver `investmentsMarketValue` e `netWorth`.
 
-**Validação pendente:** `0005_investimentos.sql` ainda não foi aplicada num MariaDB real (o
-ambiente onde foi escrita não tinha banco). Aplicar com `npm run db:migrate` e conferir as
-`CHECK` e as FKs antes de escrever a primeira procedure.
+**Validação pendente:** `0005` e `0006` ainda não foram aplicadas num MariaDB real (o ambiente
+onde foram escritas não tinha banco). O roteiro acima cobre as duas.

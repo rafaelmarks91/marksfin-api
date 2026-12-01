@@ -18,7 +18,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "db:migrate": "tsx src/database/migrate.ts",
-    "db:seed-admin": "tsx src/database/seed-admin.ts"
+    "db:seed-admin": "tsx src/database/seed-admin.ts",
+    "jobs:cotacoes": "tsx src/jobs/run-market-data.ts"
   },
   "dependencies": {
     "@fastify/cors": "^10.0.1",

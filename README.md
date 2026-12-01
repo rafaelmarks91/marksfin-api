@@ -53,6 +53,9 @@ image already creates the database this way via `MARIADB_DATABASE`, so local dev
 - `npm run typecheck` — type-check without emitting
 - `npm test` — run the test suite
 - `npm run db:migrate` — apply pending `.sql` migrations
+- `npm run jobs:cotacoes` — fetch B3 closing prices (COTAHIST) for assets held in any portfolio;
+  `-- --from=YYYY-MM-DD --to=YYYY-MM-DD` backfills history. In production this runs as the
+  `marksfin-jobs` PM2 app (cron, weekdays 07:00 and 21:00), defined in `ecosystem.config.cjs`
 
 ## Production: PM2 + Apache
 

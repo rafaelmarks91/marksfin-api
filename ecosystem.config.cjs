@@ -17,5 +17,22 @@ module.exports = {
       merge_logs: true,
       time: true,
     },
+    {
+      // Rotina de cotações (MODULO-INVESTIMENTOS.md §7). Roda e termina: o PM2 só a reinicia no
+      // horário do cron (21h e 7h em dias úteis, horário do servidor), nunca em loop.
+      name: 'marksfin-jobs',
+      script: 'dist/jobs/run-market-data.js',
+      instances: 1,
+      exec_mode: 'fork',
+      autorestart: false,
+      cron_restart: '0 7,21 * * 1-5',
+      env: {
+        NODE_ENV: 'production',
+      },
+      out_file: './logs/pm2-jobs-out.log',
+      error_file: './logs/pm2-jobs-error.log',
+      merge_logs: true,
+      time: true,
+    },
   ],
 };

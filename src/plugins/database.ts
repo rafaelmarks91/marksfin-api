@@ -15,10 +15,13 @@ declare module 'fastify' {
   }
 }
 
-export default fp(async function databasePlugin(fastify: FastifyInstance) {
-  fastify.decorate('db', { pool, executePbd, checkReady: checkDatabaseReady });
+export default fp(
+  async function databasePlugin(fastify: FastifyInstance) {
+    fastify.decorate('db', { pool, executePbd, checkReady: checkDatabaseReady });
 
-  fastify.addHook('onClose', async () => {
-    await closePool();
-  });
-});
+    fastify.addHook('onClose', async () => {
+      await closePool();
+    });
+  },
+  { name: 'database' },
+);

@@ -5,7 +5,9 @@ import cors from '@fastify/cors';
 import { env } from './shared/env.js';
 import errorHandlerPlugin from './plugins/error-handler.js';
 import databasePlugin from './plugins/database.js';
+import authPlugin from './plugins/auth.js';
 import healthRoutes from './modules/health/health.routes.js';
+import investmentsRoutes from './modules/investments/investments.routes.js';
 
 function genReqId(req: IncomingMessage): string {
   const incoming = req.headers['x-request-id'];
@@ -51,10 +53,12 @@ export function buildApp() {
 
   fastify.register(errorHandlerPlugin);
   fastify.register(databasePlugin);
+  fastify.register(authPlugin);
 
   fastify.register(
     async (instance) => {
       instance.register(healthRoutes);
+      instance.register(investmentsRoutes);
     },
     { prefix: '/api/v1' },
   );
