@@ -87,6 +87,22 @@ contra o servidor de verdade, não só lidos na documentação):
 - `lancamentos_exportar_csv` — `GET /spaces/:spaceId/export.csv?from=&to=`. Só `OWNER`; a
   procedure devolve os dados, o backend monta o CSV.
 
+## P1 — Tags de lançamentos (escrito em `0007_tags.sql`)
+
+`[~]` = escrita, com rotas e testes da API, mas ainda não validada num MariaDB real.
+
+- [~] `tags_listar` / `tag_criar` / `tag_atualizar` / `tag_arquivar` — `/spaces/:spaceId/tags`.
+  Criar com o nome de uma tag arquivada reativa a mesma (o histórico volta junto).
+- [~] `sp_lancamento_tags_definir` (auxiliar, sem `pbd_id`) — substitui as tags de um lançamento
+  (e da outra ponta, se for transferência), validando que são tags ativas do espaço. Roda dentro
+  da transação de quem chama.
+- Quando as PBDs de lançamento forem escritas: `lancamento_criar` e `lancamento_atualizar`
+  recebem `tag_ids` e chamam `sp_lancamento_tags_definir`; `lancamentos_listar` filtra por
+  `tag_id`, devolve `tags` em cada item e `totals` (receitas e despesas de todo o filtro).
+
+Validação: `mariadb marksfin_validacao < src/database/validation/tags.sql` (mesmo banco de
+validação da seção de investimentos).
+
 ## P1 / P2 (depois do MVP central)
 
 - `lancamento_duplicar` — duplicar lançamento (P1).

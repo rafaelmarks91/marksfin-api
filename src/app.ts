@@ -8,6 +8,7 @@ import databasePlugin from './plugins/database.js';
 import authPlugin from './plugins/auth.js';
 import healthRoutes from './modules/health/health.routes.js';
 import investmentsRoutes from './modules/investments/investments.routes.js';
+import tagsRoutes from './modules/tags/tags.routes.js';
 
 function genReqId(req: IncomingMessage): string {
   const incoming = req.headers['x-request-id'];
@@ -59,6 +60,7 @@ export function buildApp() {
     async (instance) => {
       instance.register(healthRoutes);
       instance.register(investmentsRoutes);
+      instance.register(tagsRoutes);
     },
     { prefix: '/api/v1' },
   );

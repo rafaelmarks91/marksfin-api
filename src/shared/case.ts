@@ -6,7 +6,7 @@
  *     que deveriam conter objeto/lista são reinterpretadas.
  */
 
-const BOOLEAN_KEYS = new Set(['is_global', 'price_stale', 'created']);
+const BOOLEAN_KEYS = new Set(['is_global', 'price_stale', 'created', 'is_archived']);
 
 const NESTED_JSON_KEYS = new Set([
   'accounts',
@@ -17,6 +17,8 @@ const NESTED_JSON_KEYS = new Set([
   'next_cursor',
   'operation',
   'positions',
+  'tag',
+  'tags',
 ]);
 
 function snakeToCamel(key: string): string {
