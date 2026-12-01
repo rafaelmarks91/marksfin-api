@@ -10,6 +10,8 @@
 --     `data` — o backend converte para camelCase do contrato, como nos outros módulos,
 --   * números saem como string: dinheiro com 2 casas, quantidade e preço sem zeros à direita,
 --   * listas JSON aninhadas passam por JSON_EXTRACT(..., '$') para não virarem string escapada,
+--   * variável inteira local entra no JSON como `v + 0` — o MariaDB 11.8 serializa a variável
+--     pura como string ("1"),
 --   * nunca `SELECT ... INTO` que possa não achar linha: a condição NOT FOUND sobe para quem
 --     chamou e pode disparar o handler de cursor dele. Busca opcional usa `SET v = (SELECT ...)`,
 --   * comentários nunca terminam linha com ponto e vírgula — o runner de migração corta ali.
@@ -447,7 +449,7 @@ BEGIN
       'success', TRUE, 'code', 'SUCCESS',
       'message', IF(v_created = 1, 'Ativo cadastrado.', 'Ativo já existia no catálogo.'),
       'data', JSON_OBJECT('asset', JSON_EXTRACT(v_asset, '$')), 'errors', JSON_ARRAY(),
-      'meta', JSON_OBJECT('created', v_created)
+      'meta', JSON_OBJECT('created', v_created + 0)
     );
   ELSEIF EXISTS (SELECT 1 FROM assets a WHERE a.space_id = v_space_id AND a.code = v_code) THEN
     SET p_object_output = JSON_OBJECT(
@@ -1202,8 +1204,8 @@ BEGIN
           'unrealized_percent', IF(v_cost > 0, CAST(ROUND((v_market_value - v_cost) * 100 / v_cost, 2) AS CHAR), NULL),
           'realized_result', CAST(ROUND(v_realized, 2) AS CHAR),
           'income_last_12_months', CAST(v_income AS CHAR),
-          'positions_count', v_count,
-          'price_stale', v_stale,
+          'positions_count', v_count + 0,
+          'price_stale', v_stale + 0,
           'allocation', JSON_EXTRACT(v_allocation, '$')
         ),
         'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
@@ -1331,7 +1333,7 @@ BEGIN
 
     SET p_object_output = JSON_OBJECT(
       'success', TRUE, 'code', 'SUCCESS', 'message', 'Cotações gravadas.',
-      'data', JSON_OBJECT('saved', v_saved, 'ignored', v_ignored), 'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
+      'data', JSON_OBJECT('saved', v_saved + 0, 'ignored', v_ignored + 0), 'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
     );
   END IF;
 END$$

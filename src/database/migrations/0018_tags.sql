@@ -366,7 +366,7 @@ BEGIN
       SET p_object_output = JSON_OBJECT(
         'success', TRUE, 'code', 'SUCCESS', 'message', IF(v_created = 1, 'Tag criada.', 'Tag reativada.'),
         'data', JSON_OBJECT('tag', JSON_EXTRACT(v_tag, '$')), 'errors', JSON_ARRAY(),
-        'meta', JSON_OBJECT('created', v_created)
+        'meta', JSON_OBJECT('created', v_created + 0)
       );
     END IF;
   END IF;

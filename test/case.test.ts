@@ -16,6 +16,13 @@ describe('camelizeProcedureData', () => {
     });
   });
 
+  it('also accepts "0"/"1" flags, as MariaDB serializes procedure variables', () => {
+    expect(camelizeProcedureData({ price_stale: '0', created: '1' })).toEqual({
+      priceStale: false,
+      created: true,
+    });
+  });
+
   it('parses nested JSON that MariaDB returned as an escaped string', () => {
     const result = camelizeProcedureData({
       positions: '[{"asset_id":"a","accounts":"[{\\"account_id\\":\\"b\\"}]"}]',

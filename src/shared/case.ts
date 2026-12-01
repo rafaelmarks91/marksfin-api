@@ -1,7 +1,8 @@
 /**
  * As PBDs devolvem `data` em snake_case (padrão dos módulos de auth e admin); o contrato HTTP
  * usa camelCase. Este conversor também corrige dois detalhes do MariaDB:
- *   - JSON_OBJECT não tem booleano: flags chegam como 0/1 e viram true/false aqui;
+ *   - JSON_OBJECT não tem booleano: flags chegam como 0/1 (ou "0"/"1", quando a procedure
+ *     serializa uma variável local) e viram true/false aqui;
  *   - JSON aninhado vindo de subconsulta pode chegar como string escapada: chaves conhecidas
  *     que deveriam conter objeto/lista são reinterpretadas.
  */
@@ -39,7 +40,13 @@ function parseNestedJson(value: unknown): unknown {
 }
 
 export function camelizeProcedureData(value: unknown, key?: string): unknown {
-  if (key && BOOLEAN_KEYS.has(key) && (value === 0 || value === 1)) return value === 1;
+  if (
+    key &&
+    BOOLEAN_KEYS.has(key) &&
+    (value === 0 || value === 1 || value === '0' || value === '1')
+  ) {
+    return value === 1 || value === '1';
+  }
 
   const resolved = key && NESTED_JSON_KEYS.has(key) ? parseNestedJson(value) : value;
 
