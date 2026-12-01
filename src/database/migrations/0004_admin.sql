@@ -183,8 +183,8 @@ BEGIN
       SET p_object_output = JSON_OBJECT(
         'success', TRUE, 'code', 'SUCCESS', 'message', 'Usuario localizado.',
         'data', JSON_OBJECT(
-          'user', JSON_OBJECT('id', v_user_id, 'name', v_name, 'email', v_email, 'password_hash', v_password_hash, 'status', v_status, 'is_admin', v_is_admin),
-          'spaces', v_spaces
+          'user', JSON_OBJECT('id', v_user_id, 'name', v_name, 'email', v_email, 'password_hash', v_password_hash, 'status', v_status, 'is_admin', (v_is_admin = TRUE)),
+          'spaces', JSON_EXTRACT(v_spaces, '$')
         ),
         'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
       );
@@ -252,8 +252,8 @@ BEGIN
       SET p_object_output = JSON_OBJECT(
         'success', TRUE, 'code', 'SUCCESS', 'message', 'Usuario autenticado.',
         'data', JSON_OBJECT(
-          'user', JSON_OBJECT('id', v_user_id, 'name', v_name, 'email', v_email, 'status', v_status, 'is_admin', v_is_admin),
-          'spaces', v_spaces
+          'user', JSON_OBJECT('id', v_user_id, 'name', v_name, 'email', v_email, 'status', v_status, 'is_admin', (v_is_admin = TRUE)),
+          'spaces', JSON_EXTRACT(v_spaces, '$')
         ),
         'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
       );
@@ -312,7 +312,7 @@ BEGIN
 
       SET p_object_output = JSON_OBJECT(
         'success', TRUE, 'code', 'SUCCESS', 'message', 'Sessao valida.',
-        'data', JSON_OBJECT('user', JSON_OBJECT('id', v_user_id, 'name', v_name, 'email', v_email, 'status', v_status, 'is_admin', v_is_admin)),
+        'data', JSON_OBJECT('user', JSON_OBJECT('id', v_user_id, 'name', v_name, 'email', v_email, 'status', v_status, 'is_admin', (v_is_admin = TRUE))),
         'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
       );
     END IF;
@@ -348,8 +348,8 @@ BEGIN
     );
   ELSE
     SELECT COALESCE(JSON_ARRAYAGG(JSON_OBJECT(
-             'id', u.id, 'name', u.name, 'email', u.email, 'status', u.status, 'is_admin', u.is_admin,
-             'created_at', DATE_FORMAT(u.created_at, '%Y-%m-%dT%H:%i:%s.000Z'),
+             'id', u.id, 'name', u.name, 'email', u.email, 'status', u.status, 'is_admin', (u.is_admin = TRUE),
+             'created_at', DATE_FORMAT(CONVERT_TZ(u.created_at, @@session.time_zone, '+00:00'), '%Y-%m-%dT%H:%i:%s.000Z'),
              'spaces_count', (SELECT COUNT(*) FROM space_members sm WHERE sm.user_id = u.id AND sm.revoked_at IS NULL)
            )), JSON_ARRAY())
       INTO v_users
@@ -358,7 +358,7 @@ BEGIN
 
     SET p_object_output = JSON_OBJECT(
       'success', TRUE, 'code', 'SUCCESS', 'message', 'Usuarios listados.',
-      'data', JSON_OBJECT('users', v_users), 'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
+      'data', JSON_OBJECT('users', JSON_EXTRACT(v_users, '$')), 'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
     );
   END IF;
 END$$
@@ -464,7 +464,7 @@ BEGIN
   SET v_admin_user_id = JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.admin_user_id'));
   SET v_email = LOWER(TRIM(JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.email'))));
   SET v_token_hash = JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.token_hash'));
-  SET v_expires_at = REPLACE(REPLACE(JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.expires_at')), 'T', ' '), 'Z', '');
+  SET v_expires_at = CONVERT_TZ(REPLACE(REPLACE(JSON_UNQUOTE(JSON_EXTRACT(p_payload, '$.expires_at')), 'T', ' '), 'Z', ''), '+00:00', @@session.time_zone);
 
   SELECT is_admin INTO v_is_admin FROM users WHERE id = v_admin_user_id AND status = 'ACTIVE' LIMIT 1;
 
@@ -545,8 +545,8 @@ BEGIN
                WHEN si.expires_at <= CURRENT_TIMESTAMP(3) THEN 'EXPIRED'
                ELSE 'PENDING'
              END,
-             'created_at', DATE_FORMAT(si.created_at, '%Y-%m-%dT%H:%i:%s.000Z'),
-             'expires_at', DATE_FORMAT(si.expires_at, '%Y-%m-%dT%H:%i:%s.000Z')
+             'created_at', DATE_FORMAT(CONVERT_TZ(si.created_at, @@session.time_zone, '+00:00'), '%Y-%m-%dT%H:%i:%s.000Z'),
+             'expires_at', DATE_FORMAT(CONVERT_TZ(si.expires_at, @@session.time_zone, '+00:00'), '%Y-%m-%dT%H:%i:%s.000Z')
            )), JSON_ARRAY())
       INTO v_invites
       FROM signup_invitations si
@@ -554,7 +554,7 @@ BEGIN
 
     SET p_object_output = JSON_OBJECT(
       'success', TRUE, 'code', 'SUCCESS', 'message', 'Convites listados.',
-      'data', JSON_OBJECT('invitations', v_invites), 'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
+      'data', JSON_OBJECT('invitations', JSON_EXTRACT(v_invites, '$')), 'errors', JSON_ARRAY(), 'meta', JSON_OBJECT()
     );
   END IF;
 END$$

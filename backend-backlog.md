@@ -50,39 +50,102 @@ contra o servidor de verdade, não só lidos na documentação):
 
 ## P0 — Espaços e autorização
 
-- `espacos_listar` — `GET /spaces`. Espaços do usuário autenticado.
+- [x] `espacos_listar` — `GET /spaces`. Espaços do usuário autenticado. Escrito em
+  `0005_pbd_financeiro.sql`, rota em `src/modules/spaces/spaces.routes.ts`.
 - `espaco_obter` — `GET /spaces/:spaceId`. Falha se o usuário não for membro ativo.
 - `espaco_atualizar` — `PATCH /spaces/:spaceId`. Só `OWNER`.
-- `espaco_membros_listar` — `GET /spaces/:spaceId/members`.
-- `espaco_membro_remover` — `DELETE /spaces/:spaceId/members/:userId`. `OWNER` ou o próprio
-  membro saindo; nunca remove o último `OWNER`.
+- [x] `espaco_membros_listar` / `espaco_membro_remover` — `GET/DELETE /spaces/:spaceId/members`,
+  escritas em `0009_pbd_perfil_compartilhamento.sql`. `OWNER` remove qualquer um, ou o próprio
+  membro sai sozinho; nunca remove o último `OWNER` (bloqueado com `OPERACAO_INVALIDA`).
 
-## P0 — Compartilhamento
+## P0 — Compartilhamento (tela única "Perfil e segurança")
 
-- `convite_criar` — `POST /spaces/:spaceId/invitations`. Só `OWNER`; token aleatório, só o hash
-  é persistido.
-- `convites_listar` — `GET /spaces/:spaceId/invitations`.
-- `convite_revogar` — `DELETE /spaces/:spaceId/invitations/:id`.
-- `convite_obter_por_token` — `GET /invitations/:token`. Público; valida expiração/uso.
-- `convite_aceitar` — `POST /invitations/:token/accept`. Confirma que o e-mail autenticado
-  corresponde ao destinatário antes de criar o `space_member`.
+- [x] `convite_criar` / `convites_listar` / `convite_revogar` —
+  `POST/GET /spaces/:spaceId/invitations`, `DELETE .../invitations/:id`. Só `OWNER`; sempre
+  papel `VIEWER` (convite de "ver meu espaço" — diferente do `signup_invitations` do admin, que
+  cria conta nova). Token aleatório, só o hash é persistido; convites pendentes anteriores do
+  mesmo e-mail são revogados ao criar um novo.
+- [x] `auth_senha_hash_obter` / `auth_senha_atualizar` — troca de senha logada
+  (`POST /auth/change-password`), verifica a senha atual com Argon2id no backend antes de
+  trocar; revoga as demais sessões, mantém a atual (diferente de `auth_redefinir_senha`, que é
+  o fluxo de "esqueci a senha" e revoga todas).
+- `convite_obter_por_token` — `GET /invitations/:token`. Público; valida expiração/uso. Ainda
+  não escrito — falta a tela de aceite de convite no front (fora do escopo da tela de perfil).
+- `convite_aceitar` — `POST /invitations/:token/accept`. Idem; confirma que o e-mail
+  autenticado corresponde ao destinatário antes de criar o `space_member`.
 
 ## P0 — Financeiro
 
-- `contas_listar` / `conta_criar` / `conta_obter` / `conta_atualizar` / `conta_arquivar` —
-  `/spaces/:spaceId/accounts` (arquivar é a "exclusão", nunca remoção física).
-- `categorias_listar` / `categoria_criar` / `categoria_obter` / `categoria_atualizar` /
-  `categoria_arquivar` — `/spaces/:spaceId/categories`. Nome único por espaço+tipo entre ativas.
-- `lancamentos_listar` — `GET /spaces/:spaceId/transactions`. Filtros `from`, `to`, `accountId`,
-  `categoryId`, `type`, `search`, paginação por cursor (`transaction_date DESC, id DESC`).
-- `lancamento_criar` — `POST /spaces/:spaceId/transactions`. Para `type=TRANSFER`, a procedure
-  cria as duas linhas (`TRANSFER_OUT`/`TRANSFER_IN`) com o mesmo `transfer_group_id` numa única
-  transação SQL.
-- `lancamento_obter` / `lancamento_atualizar` / `lancamento_excluir` — idem; atualizar ou excluir
-  uma transferência afeta os dois lados atomicamente.
-- `dashboard_obter` — `GET /spaces/:spaceId/dashboard?month=`. Saldo, receitas, despesas,
-  resultado, comparação com mês anterior, despesas por categoria e série diária — tudo agregado
-  pela procedure; o front só formata.
+Só existem duas contas fixas, PJ e PF (o `profile` dos lançamentos) — ver
+[ADR-008](./architecture-decisions.md#adr-008-o-app-é-o-fluxo-mensal-pjpf-não-um-gerenciador-financeiro-genérico).
+As PBDs de contas avulsas (`contas_listar`, `conta_criar`, `conta_ajustar_saldo`,
+`planilha_saldo_obter`) e de lançamentos por conta (`lancamentos_listar`, `lancamento_criar`)
+foram removidas junto com a tela "Contas".
+
+- [x] `categorias_listar` / `categoria_criar` — `/spaces/:spaceId/categories`, mesma migração e
+  roteadas em `src/modules/categories/categories.routes.ts`. Tipos `INCOME`, `EXPENSE` e
+  `TRANSFER` (transferência PJ→PF). Nome único por espaço+tipo entre ativas. Faltam
+  `categoria_obter` / `categoria_atualizar` / `categoria_arquivar`.
+
+### Planilha de lançamentos (substituiu a lista/filtro de lançamentos na tela)
+
+Decisão de produto: a tela de Lançamentos virou uma grade estilo Excel (categoria × mês, uma
+célula = um lançamento sem conta específica, só PF/PJ). Ver `0006_pbd_planilha.sql` e ADR novo
+em [architecture-decisions.md](./architecture-decisions.md).
+
+- [x] `planilha_linhas_listar` / `planilha_linha_criar` / `planilha_linha_atualizar` —
+  `GET/POST /spaces/:spaceId/budget-rows`, `PATCH /spaces/:spaceId/budget-rows/:rowId`. Uma
+  linha por categoria+profile (`budget_rows`), com descrição livre.
+- [x] `planilha_valores_listar` / `planilha_valor_definir` —
+  `GET/PUT /spaces/:spaceId/budget-entries`. Cada célula é um lançamento com `account_id NULL`;
+  definir de novo substitui o valor (nunca soma), e `amount` nulo/zero limpa a célula.
+
+### Regras entre categorias (imposto automático)
+
+Ex.: receita da PJ gera Imposto na própria PJ no mês seguinte, como % do valor. A alíquota é
+informada uma vez (na regra ou no primeiro lançamento) e reaplicada sozinha. O antigo modo
+`MIRROR` (pró-labore → Salário na PF) foi substituído pela categoria `TRANSFER`. Ver
+`0007_pbd_regras_categoria.sql`.
+
+- [x] `categoria_links_listar` / `categoria_link_criar` / `categoria_link_remover` —
+  `GET/POST /spaces/:spaceId/category-links`, `DELETE .../category-links/:id`. Uma regra por
+  categoria+profile de origem.
+- [x] `planilha_valor_definir` (redefinida) — depois de salvar/limpar a célula de origem,
+  aplica a regra encontrada (se houver): cria/atualiza/remove o lançamento derivado
+  (`transactions.source_transaction_id`), garantindo que a linha de destino exista em
+  `budget_rows`. Nunca dispara em cadeia (só a escrita direta consulta `category_links`).
+
+### Fluxo mensal PJ→PF
+
+- [x] `resumo_mensal_obter` — `GET /spaces/:spaceId/monthly-summary?from=&to=` (1 a 36 meses),
+  em `0010_pbd_dashboard.sql`. Por mês e por conta: saldo inicial, receitas, despesas,
+  transferência, resultado e saldo final, acumulando desde o primeiro lançamento.
+- [x] `dashboard_obter` — `GET /spaces/:spaceId/dashboard?month=`. Despesas do mês por
+  categoria, separadas por conta. Totais e saldos vêm do resumo mensal.
+
+### Vencimentos e lembretes de pagamento
+
+Ver [ADR-009](./architecture-decisions.md#adr-009-lembretes-de-pagamento-gerados-no-banco-push-via-onesignal)
+e `0012_pbd_notificacoes.sql`.
+
+- [x] `planilha_linha_atualizar` (parcial) — `dueDay` (1–31, só despesas) além da descrição.
+- [x] `planilha_pagamento_definir` — `PUT /spaces/:spaceId/budget-entries/payment`.
+- [x] `notificacoes_gerar` / `notificacoes_marcar_enviadas` — agendador da API (sem rota).
+- [x] `notificacoes_listar` / `notificacoes_marcar_lidas` — `GET /notifications`,
+  `POST /notifications/:id/read`, `POST /notifications/read-all`.
+
+### Lançamentos recorrentes (mês limite)
+
+`0013_pbd_recorrencia.sql` (colunas em `0006_pbd_planilha.sql`; `recurrence_generated` em
+`transactions`). Substituiu o modelo antigo (agendador copiando mês a mês).
+
+- [x] `planilha_lancamento_criar` — `POST /budget-entries`: linha (criada se faltar) + valor do
+  mês + recorrência até `recurringUntil`, replicada na hora.
+- [x] `planilha_linha_atualizar` — `recurring`/`recurringUntil`; mudar replica/recolhe já.
+- [x] `recorrencias_gerar` — interno: replica o valor-base até o limite e remove cópias em
+  aberto fora do período. Valor digitado e despesa paga nunca são tocados.
+- [x] Exclusão: `categoria_excluir` e `planilha_linha_excluir` (`0014_pbd_editar_excluir.sql`).
+
 - `relatorio_categorias` — `GET /spaces/:spaceId/reports/categories?from=&to=`.
 - `lancamentos_exportar_csv` — `GET /spaces/:spaceId/export.csv?from=&to=`. Só `OWNER`; a
   procedure devolve os dados, o backend monta o CSV.
